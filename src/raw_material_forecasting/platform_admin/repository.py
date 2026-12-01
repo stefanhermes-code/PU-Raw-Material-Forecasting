@@ -746,6 +746,21 @@ class PlatformAdminRepository:
         with self.engine.connect() as conn:
             return {str(outcome): int(count) for outcome, count in conn.execute(q).all()}
 
+    def count_sign_ins(self, *, email: str, outcome: str,
+                       since: datetime | None = None) -> int:
+        """How many attempts of one outcome this address has made, counted in the store.
+
+        Asked on every sign-in to decide whether it deserves an email, so it counts rather than
+        lists: "has this user ever got in before" over a year of rows must not pull the rows.
+        """
+        q = (select(func.count())
+             .where(sign_ins.c.email == normalise_email(email))
+             .where(sign_ins.c.outcome == outcome))
+        if since is not None:
+            q = q.where(sign_ins.c.happened_at >= _as_utc(since))
+        with self.engine.connect() as conn:
+            return int(conn.execute(q).scalar() or 0)
+
     def record_page_view(self, record: PageView) -> None:
         # `_as_utc` for the same reason as `record_sign_in` above: the store must never hold a
         # wall-clock time, because nothing it is later compared against is one.

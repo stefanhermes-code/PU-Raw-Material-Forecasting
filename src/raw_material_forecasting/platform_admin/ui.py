@@ -76,6 +76,7 @@ from raw_material_forecasting.platform_admin.auth import (
 from raw_material_forecasting.platform_store import SQLITE_FALLBACK, platform_store_engine
 from raw_material_forecasting.platform_admin.service import (
     ConfigurationError,
+    working_day_began,
     EntitlementViolation,
     PlatformAdminError,
     PlatformAdminService,
@@ -1972,18 +1973,9 @@ def _company_names(service: PlatformAdminService) -> dict[str, str]:
     return {company.company_id: company.name for company in service.repo.list_companies()}
 
 
-# Whose day a day is. Every timestamp in the store is UTC, which is right for joining them and
-# wrong for counting them: at seven in the morning in Bangkok, UTC is still on yesterday, so
-# "sign-ins today" read off the UTC date would have shown an empty morning every morning. The
-# delivery schedule already defaults to this zone, and the register of what landed is counted by
-# the same day as the work that lands it.
-WORKING_DAY_ZONE = "Asia/Bangkok"
-
-
-def _working_day_began(now: datetime) -> datetime:
-    """Midnight of the reader's own day, as a UTC instant the store can be asked about."""
-    here = now.astimezone(ZoneInfo(WORKING_DAY_ZONE))
-    return here.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+# Whose day a day is: the service's answer, not a second one. The sign-in alerts count "today"
+# too, and a day boundary defined in two places is two days.
+_working_day_began = working_day_began
 
 
 def _render_who_is_here(service: PlatformAdminService) -> None:

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import is_dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from .models import (
     AuditRecord,
@@ -46,6 +48,16 @@ from .auth import (
 log = logging.getLogger(__name__)
 
 
+def _application_address() -> str:
+    """Where a customer signs in, for the footer of an alert. Never a reason to fail one."""
+    try:
+        from . import welcome
+
+        return welcome.application_address()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _in_utc(when: datetime) -> datetime:
     """The same moment, in UTC. A naive one is taken to be UTC already, as `_now` is.
 
@@ -56,6 +68,24 @@ def _in_utc(when: datetime) -> datetime:
     if when.tzinfo is None:
         return when.replace(tzinfo=timezone.utc)
     return when.astimezone(timezone.utc)
+
+# Whose day a day is. Every timestamp in the store is UTC, which is right for joining them and
+# wrong for counting them: at seven in the morning in Bangkok, UTC is still on yesterday, so
+# "sign-ins today" read off the UTC date would show an empty morning every morning. The delivery
+# schedule already defaults to this zone. Defined here rather than in `ui`, because the sign-in
+# alerts need the same boundary and two copies of a day boundary is two answers to one question.
+WORKING_DAY_ZONE = "Asia/Bangkok"
+
+
+def working_day_zone() -> ZoneInfo:
+    return ZoneInfo(WORKING_DAY_ZONE)
+
+
+def working_day_began(now: datetime) -> datetime:
+    """Midnight of the reader's own day, as a UTC instant the store can be asked about."""
+    here = now.astimezone(working_day_zone())
+    return here.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
 
 # How long after a reader's last page they still count as here. Streamlit has no logout event to
 # wait for - a customer closes the tab and nothing is sent - so "signed in now" can only ever mean
@@ -128,9 +158,13 @@ def _dimension_allows(allowed: frozenset[str], requested: frozenset[str]) -> boo
 
 
 class PlatformAdminService:
-    def __init__(self, repo: PlatformAdminRepository, now_fn=None):
+    def __init__(self, repo: PlatformAdminRepository, now_fn=None, *, alerts_inline: bool = False):
         self.repo = repo
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+        # Sign-in alerts go on a thread so a customer never waits for somebody else's email. A
+        # test asserting on what was sent would then be racing that thread, so it asks for the
+        # sending to happen on its own thread instead. Nothing in the application sets this.
+        self._alerts_inline = bool(alerts_inline)
 
     def _now(self) -> datetime:
         value = self._now_fn()
@@ -658,14 +692,86 @@ class PlatformAdminService:
         into a second, different-looking refusal for whoever is typing.
         """
         when = _in_utc(self._now() if at is None else at)
+        record = SignIn(
+            sign_in_id=str(uuid4()), email=normalise_email(email), outcome=outcome,
+            happened_at=when, company_id=company_id, user_id=user_id,
+            detail=str(detail or "")[:500],
+        )
         try:
-            self.repo.record_sign_in(SignIn(
-                sign_in_id=str(uuid4()), email=normalise_email(email), outcome=outcome,
-                happened_at=when, company_id=company_id, user_id=user_id,
-                detail=str(detail or "")[:500],
-            ))
+            self.repo.record_sign_in(record)
         except Exception:  # noqa: BLE001 - see the docstring: evidence never blocks the product
             log.exception("a sign-in could not be recorded (%s, %s)", email, outcome)
+            # No row, so no alert: the rules count rows, and "the first time ever" asked of a
+            # store that did not take this one would say so again on the next sign-in.
+            return
+        self._alert_about(record)
+
+    def _alert_about(self, record: SignIn) -> None:
+        """Tell Stefan, where this attempt is one of the four worth telling him about.
+
+        Decided here and sent on a thread. Sending is a call to Microsoft Graph - a token, then
+        the message - and the customer is standing at the sign-in screen while it happens. A
+        second or two of somebody else's email is not theirs to wait for, and an email that fails
+        to send must never be the reason a sign-in fails.
+
+        Everything in here is inside the try. The rules read the store, the words read the user
+        and the company, and not one of those lookups is allowed to turn into a refused sign-in.
+        """
+        from . import sign_in_alert
+
+        try:
+            if not sign_in_alert.switched_on():
+                return
+            refusals_recently = self.repo.count_sign_ins(
+                email=record.email, outcome=SIGN_IN_REFUSED,
+                since=record.happened_at - sign_in_alert.GUESSING_WINDOW)
+            kind = sign_in_alert.kind_of_alert(
+                record,
+                successes_ever=self.repo.count_sign_ins(
+                    email=record.email, outcome=SIGN_IN_OK),
+                successes_today=self.repo.count_sign_ins(
+                    email=record.email, outcome=SIGN_IN_OK,
+                    since=working_day_began(record.happened_at)),
+                blocks_today=self.repo.count_sign_ins(
+                    email=record.email, outcome=SIGN_IN_BLOCKED,
+                    since=working_day_began(record.happened_at)),
+                refusals_recently=refusals_recently,
+            )
+            if kind is None:
+                return
+            user = self.repo.find_user_by_email(record.email)
+            company = self.repo.get_company(record.company_id) if record.company_id else None
+            if company is None and user is not None and user.company_id:
+                company = self.repo.get_company(user.company_id)
+            who = (user.name if user and user.name else record.email)
+            company_name = company.name if company else ""
+            message = dict(
+                subject=sign_in_alert.subject(kind, who=who, company=company_name),
+                body=sign_in_alert.body(
+                    kind, record, who=who, company=company_name,
+                    zone=working_day_zone(), refusals_recently=refusals_recently,
+                    address=_application_address()),
+                purpose=sign_in_alert.PURPOSE,
+                sent_by="Sign-in watch",
+                company_id=record.company_id or (company.company_id if company else ""),
+            )
+            self._send_in_the_background([sign_in_alert.recipient()], message)
+        except Exception:  # noqa: BLE001 - an alert never costs a customer their sign-in
+            log.exception("a sign-in alert could not be prepared (%s)", record.email)
+
+    def _send_in_the_background(self, recipients: list[str], message: dict) -> None:
+        def go() -> None:
+            try:
+                from raw_material_forecasting import mail
+
+                mail.mailer_for(self.repo).send(recipients, **message)
+            except Exception:  # noqa: BLE001 - nobody is waiting for this and nobody may be hurt
+                log.exception("a sign-in alert could not be sent")
+
+        if self._alerts_inline:
+            go()
+            return
+        threading.Thread(target=go, name="sign-in-alert", daemon=True).start()
 
     def record_page_view(self, *, email: str, page: str, company_id: str = "",
                          user_id: str = "", at: datetime | None = None) -> None:
