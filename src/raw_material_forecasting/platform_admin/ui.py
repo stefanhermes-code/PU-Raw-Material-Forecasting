@@ -5,7 +5,7 @@ import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, available_timezones
 
 import pandas as pd
 try:
@@ -22,6 +22,8 @@ from raw_material_forecasting.platform_admin.access import chemical_allowed
 from raw_material_forecasting.platform_admin.models import (
     is_on,
     ALL_OF_THE_COMPANYS,
+    SIGN_IN_BLOCKED,
+    SIGN_IN_OK,
     CommercialPackage,
     Company,
     CompanyEntitlement,
@@ -69,6 +71,7 @@ from raw_material_forecasting.platform_admin.auth import (
     MINIMUM_PASSWORD_LENGTH,
     PLATFORM_ADMIN_EMAIL,
     login_enabled,
+    normalise_email,
 )
 from raw_material_forecasting.platform_store import SQLITE_FALLBACK, platform_store_engine
 from raw_material_forecasting.platform_admin.service import (
@@ -132,6 +135,10 @@ CUSTOMER_PAGES = [
     "People",
     "Deliveries",
     "Customer Reports",
+    # Usage, added v2.1. It sits next to Change history because the two are the same kind of page -
+    # a record of what happened, not a thing to edit. Change history is what WE did to a
+    # customer's account; this is what the customer did with it.
+    "Usage",
     "Change history",
 ]
 # The product: what we hold, what we cannot yet explain, how the chemicals move together, and the
@@ -164,6 +171,8 @@ PEOPLE_NAVIGATION = ["Users", "Recipients & Domains"]
 # Price Monitor, added v1.2.136: the editions customers are owed - made, looked at and sent.
 DELIVERY_NAVIGATION = ["Price Monitor", "Profiles", "Schedule", "Send", "History", "Email"]
 CUSTOMER_REPORT_NAVIGATION = ["Period report", "Landed price calculator"]
+# Who is reading right now, every attempt at the two doors, and what has been opened.
+USAGE_NAVIGATION = ["Who is here", "Sign-ins", "Pages opened"]
 PRICE_NAVIGATION = ["What we hold", "Bring data in"]
 RELATIONSHIP_NAVIGATION = ["The study", "The working behind it"]
 FORECAST_NAVIGATION = ["What is available", "How methods are chosen", "How accurate they have been"]
@@ -1110,12 +1119,19 @@ def _render_users(service: PlatformAdminService) -> None:
                     actor=actor, reason=reason
                 ))
 
+    # When each of them was last in, asked once for the company (v2.1). The list said whether a
+    # password had been handed out and nothing about whether it was ever used, so an account
+    # nobody has touched since July looked exactly like one in daily use.
+    last_in = service.last_sign_in_by_email(company_id)
+    now = datetime.now(timezone.utc)
     record_tabs(_user_kind(service, company_id), users, form, deactivate=service.deactivate,
                 key=f"user_{company_id}",
                 listed=lambda u: {
                     "Name": u.name or "-", "User ID": u.user_id, "Email": u.email,
                     "Role": u.role, "Active": u.active,
-                    "Password": _password_state(service, u.email), "Scope": scope_to_dict(u.scope)},
+                    "Password": _password_state(service, u.email),
+                    "Last signed in": _ago(last_in.get(normalise_email(u.email)), now),
+                    "Scope": scope_to_dict(u.scope)},
                 # The password belongs to the user whose row was clicked. It had a dropdown of its
                 # own under the list: a second chooser, which could be on a different user from
                 # the form above it.
@@ -1933,6 +1949,148 @@ def _render_audit(service: PlatformAdminService) -> None:
     ]), width="stretch", hide_index=True)
 
 
+def _ago(when: datetime | None, now: datetime) -> str:
+    """How long ago, in words. A timestamp answers "when"; this answers "is that recent"."""
+    if when is None:
+        return "-"
+    seconds = max(0, int((now - when).total_seconds()))
+    if seconds < 90:
+        return "just now"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} minutes ago"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} hours ago" if hours > 1 else "an hour ago"
+    days = hours // 24
+    if days < 14:
+        return f"{days} days ago" if days > 1 else "yesterday"
+    return f"{days // 7} weeks ago"
+
+
+def _company_names(service: PlatformAdminService) -> dict[str, str]:
+    return {company.company_id: company.name for company in service.repo.list_companies()}
+
+
+# Whose day a day is. Every timestamp in the store is UTC, which is right for joining them and
+# wrong for counting them: at seven in the morning in Bangkok, UTC is still on yesterday, so
+# "sign-ins today" read off the UTC date would have shown an empty morning every morning. The
+# delivery schedule already defaults to this zone, and the register of what landed is counted by
+# the same day as the work that lands it.
+WORKING_DAY_ZONE = "Asia/Bangkok"
+
+
+def _working_day_began(now: datetime) -> datetime:
+    """Midnight of the reader's own day, as a UTC instant the store can be asked about."""
+    here = now.astimezone(ZoneInfo(WORKING_DAY_ZONE))
+    return here.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+def _render_who_is_here(service: PlatformAdminService) -> None:
+    """The nearest thing to "who is logged in", and honest about why it is not exact.
+
+    Streamlit never tells the server that somebody left: a customer closes the tab and nothing is
+    sent. And the signed-in address lives in one session's memory, which no other process can
+    read. So presence cannot be looked up - it can only be inferred from the last page somebody
+    opened, and this page says so in as many words rather than claiming a live count.
+    """
+    st.subheader("Who is here")
+    now = datetime.now(timezone.utc)
+    here = service.readers_here_now(at=now)
+    names = _company_names(service)
+    st.caption("Nobody tells the application when a reader leaves, so this is the last page each "
+               "person opened within the last fifteen minutes. Somebody who signed in and walked "
+               "away is still listed until that passes.")
+    if not here:
+        st.info("Nobody has opened a page in the last fifteen minutes.")
+    else:
+        st.dataframe(pd.DataFrame([
+            {
+                "Company": names.get(view.company_id, view.company_id or "-"),
+                "Email": view.email,
+                "On page": view.page,
+                "Last seen": _ago(view.opened_at, now),
+                "At": view.opened_at,
+            } for view in here
+        ]), width="stretch", hide_index=True)
+
+    # Today's attempts at both doors, under it: "is anybody here" and "did anybody try" are the
+    # same question when the answer to the first is no. Counted in the store, and counted over
+    # this reader's day rather than UTC's - see `_working_day_began`.
+    st.markdown("##### Sign-ins today")
+    counts = service.sign_in_counts_since(_working_day_began(now))
+    if not counts:
+        st.caption("No sign-in has been attempted today.")
+        return
+    opened = counts.get(SIGN_IN_OK, 0)
+    refused = sum(count for outcome, count in counts.items() if outcome != SIGN_IN_OK)
+    left, right = st.columns(2)
+    left.metric("Opened", opened)
+    right.metric("Refused or blocked", refused)
+
+
+def _render_sign_ins(service: PlatformAdminService) -> None:
+    """Every attempt at the front door and the admin door, newest first."""
+    st.subheader("Sign-ins")
+    names = _company_names(service)
+    options = ["All"] + list(names)
+    selected = st.selectbox("Company filter", options, key="sign_in_company",
+                            format_func=lambda cid: names.get(cid, cid))
+    records = service.list_sign_ins(company_id=None if selected == "All" else selected)
+    if not records:
+        st.info("No sign-in has been attempted yet. Nothing is recorded from before v2.1, and "
+                "nothing is recorded on a machine where login is switched off.")
+        return
+    now = datetime.now(timezone.utc)
+    st.caption("REFUSED is a pair that opened no account. BLOCKED is the one to act on: the "
+               "password was right and the entitlement still would not let them in.")
+    st.dataframe(pd.DataFrame([
+        {
+            "At": one.happened_at,
+            "When": _ago(one.happened_at, now),
+            "Email": one.email,
+            "Company": names.get(one.company_id, one.company_id or "-"),
+            "Outcome": one.outcome,
+            "Why": one.detail or "",
+        } for one in records
+    ]), width="stretch", hide_index=True)
+    blocked = [one for one in records if one.outcome == SIGN_IN_BLOCKED]
+    if blocked:
+        st.warning(f"{len(blocked)} attempt(s) were blocked with the right password. These are "
+                   "customers who tried to get in and could not.")
+
+
+def _render_pages_opened(service: PlatformAdminService) -> None:
+    """What each customer actually looks at, counted in the store rather than listed row by row."""
+    st.subheader("Pages opened")
+    names = _company_names(service)
+    options = ["All"] + list(names)
+    selected = st.selectbox("Company filter", options, key="page_view_company",
+                            format_func=lambda cid: names.get(cid, cid))
+    windows = {"Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90, "Everything": None}
+    chosen = st.radio("Period", list(windows), horizontal=True, key="page_view_period")
+    days = windows[chosen]
+    now = datetime.now(timezone.utc)
+    since = None if days is None else now - timedelta(days=days)
+    counts = service.page_view_counts(
+        since=since, company_id=None if selected == "All" else selected)
+    if not counts:
+        st.info("No page has been opened by a signed-in reader in this period.")
+        return
+    st.caption("A page counts once when it is opened, and again if it is held for more than five "
+               "minutes. It is a measure of visits, not of clicks.")
+    st.dataframe(pd.DataFrame([
+        {
+            "Company": names.get(company_id, company_id or "-"),
+            "Email": email,
+            "Page": page,
+            "Times opened": opened,
+            "Last opened": last,
+            "When": _ago(last, now),
+        } for company_id, email, page, opened, last in counts
+    ]), width="stretch", hide_index=True)
+
+
 def _authenticate(service: PlatformAdminService) -> None:
     if not login_enabled():
         return
@@ -2193,6 +2351,13 @@ def render_platform_admin(internal_renderers: dict[str, object] | None = None) -
         return
     if section == "Customer Reports":
         _internal(CUSTOMER_REPORT_NAVIGATION, "platform_admin_report_area")
+        return
+    if section == "Usage":
+        {
+            "Who is here": _render_who_is_here,
+            "Sign-ins": _render_sign_ins,
+            "Pages opened": _render_pages_opened,
+        }[_within("Usage area", USAGE_NAVIGATION, "platform_admin_usage_area")](service)
         return
     if section == "Change history":
         _render_audit(service)

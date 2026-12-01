@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import is_dataclass, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 from .models import (
@@ -12,7 +13,12 @@ from .models import (
     CompanyEntitlement,
     DeliveryProfile,
     EntitlementScope,
+    PageView,
     Recipient,
+    SIGN_IN_BLOCKED,
+    SIGN_IN_OK,
+    SIGN_IN_REFUSED,
+    SignIn,
     Subscription,
     TemporaryEntitlement,
     UserAccess,
@@ -36,6 +42,25 @@ from .auth import (
     password_complaint,
     verify_password,
 )
+
+log = logging.getLogger(__name__)
+
+
+def _in_utc(when: datetime) -> datetime:
+    """The same moment, in UTC. A naive one is taken to be UTC already, as `_now` is.
+
+    Attaching a timezone is not the same as converting to one, and the difference reached the
+    store: a caller handing over 22:00 Bangkok had a tz-aware value, so the old check left it
+    alone, and SQLite then kept "22:00" with nothing to say which 22:00 it was.
+    """
+    if when.tzinfo is None:
+        return when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc)
+
+# How long after a reader's last page they still count as here. Streamlit has no logout event to
+# wait for - a customer closes the tab and nothing is sent - so "signed in now" can only ever mean
+# "was reading a moment ago", and this is the length of that moment.
+STILL_HERE = timedelta(minutes=15)
 
 
 class PlatformAdminError(RuntimeError):
@@ -212,17 +237,32 @@ class PlatformAdminService:
         )
 
     def verify_platform_admin_password(self, email: str, password: str) -> bool:
+        """The other door, and the one worth watching most (v2.1 records it).
+
+        A wrong password here is somebody trying for the workspace that holds every customer's
+        contract, so each attempt is written down with `detail` saying it was this door. Called
+        only when the admin form is submitted, never on a rerun, so one row is one attempt.
+        """
         if not is_platform_admin_email(email):
+            self._record_sign_in(email=email, outcome=SIGN_IN_REFUSED, at=None,
+                                 detail="platform admin door: not the admin address")
             return False
         credential = self.repo.get_platform_admin_credential()
         if credential is None or not is_platform_admin_email(credential.email):
+            self._record_sign_in(email=email, outcome=SIGN_IN_REFUSED, at=None,
+                                 detail="platform admin door: no admin password is set")
             return False
-        return verify_password(
+        opened = verify_password(
             password,
             password_hash=credential.password_hash,
             password_salt=credential.password_salt,
             password_iterations=credential.password_iterations,
         )
+        self._record_sign_in(
+            email=email, outcome=SIGN_IN_OK if opened else SIGN_IN_REFUSED, at=None,
+            detail="platform admin door" if opened else "platform admin door: wrong password",
+        )
+        return opened
 
     def create_company(self, company: Company, *, actor: str, reason: str) -> Company:
         self._who_and_why(actor, reason)
@@ -573,6 +613,11 @@ class PlatformAdminService:
         does the entitlement get resolved, so the reasons that are a customer's own business - a
         contract that has run out, an entitlement without application access - are said only to
         somebody who has proved they hold the account.
+
+        Every attempt leaves a row (v2.1), and all three endings are told apart: the pair opened
+        no account, the pair was right but the entitlement was not, or they are in. Before this the
+        store kept no trace of a sign-in at all, so "has this customer ever been here?" had only
+        `must_change` to go on - one bit, set once, saying nothing about since.
         """
         credential = self.repo.get_user_credential(email)
         if credential is None or not verify_password(
@@ -581,8 +626,96 @@ class PlatformAdminService:
             password_salt=credential.password_salt,
             password_iterations=credential.password_iterations,
         ):
+            # Which of the two it was, kept for Stefan and never said on the screen.
+            self._record_sign_in(
+                email=normalise_email(email), outcome=SIGN_IN_REFUSED, at=at,
+                user_id="" if credential is None else credential.user_id,
+                detail="no account with that address" if credential is None else "wrong password",
+            )
             raise SignInRefused("that email and password do not open an account")
-        return self.resolve_user_access(credential.email, at=at)
+        try:
+            access = self.resolve_user_access(credential.email, at=at)
+        except PlatformAdminError as exc:
+            # A real account that could not get in. Worth a call, which is why it is not filed
+            # under the same word as a stranger guessing at addresses.
+            self._record_sign_in(email=credential.email, outcome=SIGN_IN_BLOCKED, at=at,
+                                 user_id=credential.user_id, detail=str(exc))
+            raise
+        self._record_sign_in(email=credential.email, outcome=SIGN_IN_OK, at=at,
+                             user_id=access.user.user_id, company_id=access.company.company_id)
+        return access
+
+    # --- what a customer did ---------------------------------------------------------------------
+
+    def _record_sign_in(self, *, email: str, outcome: str, at: datetime | None,
+                        company_id: str = "", user_id: str = "", detail: str = "") -> None:
+        """Write the attempt down, and never let the writing decide whether the door opens.
+
+        The store is one Supabase project shared by eight of them, and it has refused a connection
+        before now (23 November 2026, fifteen clients). A usage log is evidence; a customer getting
+        into the application they pay for is the product. So a failure here is a line in the log
+        and the sign-in carries on - including a failure to record a *refusal*, which must not turn
+        into a second, different-looking refusal for whoever is typing.
+        """
+        when = _in_utc(self._now() if at is None else at)
+        try:
+            self.repo.record_sign_in(SignIn(
+                sign_in_id=str(uuid4()), email=normalise_email(email), outcome=outcome,
+                happened_at=when, company_id=company_id, user_id=user_id,
+                detail=str(detail or "")[:500],
+            ))
+        except Exception:  # noqa: BLE001 - see the docstring: evidence never blocks the product
+            log.exception("a sign-in could not be recorded (%s, %s)", email, outcome)
+
+    def record_page_view(self, *, email: str, page: str, company_id: str = "",
+                         user_id: str = "", at: datetime | None = None) -> None:
+        """A signed-in reader arrived at a page. Swallows its own failure, as above.
+
+        What counts as arriving is `app.py`'s decision, not this one's: Streamlit reruns the whole
+        script on every click, and the rule that turns that into one row per visit is written
+        beside the navigation that knows when the page changed.
+        """
+        when = _in_utc(self._now() if at is None else at)
+        try:
+            self.repo.record_page_view(PageView(
+                view_id=str(uuid4()), email=normalise_email(email), page=str(page),
+                opened_at=when, company_id=company_id, user_id=user_id,
+            ))
+        except Exception:  # noqa: BLE001
+            log.exception("a page view could not be recorded (%s, %s)", email, page)
+
+    def list_sign_ins(self, *, limit: int = 400, company_id: str | None = None,
+                      email: str | None = None) -> list[SignIn]:
+        return self.repo.list_sign_ins(limit=limit, company_id=company_id, email=email)
+
+    def last_sign_in_by_email(self, company_id: str | None = None) -> dict[str, datetime]:
+        return self.repo.last_sign_in_by_email(company_id)
+
+    def sign_in_counts_since(self, since: datetime) -> dict[str, int]:
+        return self.repo.sign_in_counts_since(since)
+
+    def page_view_counts(self, *, since: datetime | None = None, company_id: str | None = None):
+        return self.repo.page_view_counts(since=since, company_id=company_id)
+
+    def readers_here_now(self, *, at: datetime | None = None,
+                         within: timedelta = STILL_HERE) -> list[PageView]:
+        """Who is in the application now, as far as it is possible to know.
+
+        It is not possible to know exactly. There is no logout event to wait for - a customer
+        closes the tab and the server is told nothing - and the signed-in address lives in one
+        Streamlit session's memory, which no other process can read. So this is the honest answer
+        to "is anybody logged in": the last page each reader opened, where that was within the
+        last quarter of an hour. Somebody who signed in and walked away is listed until the window
+        passes; somebody reading one long page without touching it is listed too, because holding
+        a page writes a fresh row every so often.
+        """
+        now = self._now() if at is None else at
+        newest: dict[str, PageView] = {}
+        for view in self.repo.list_page_views(since=now - within, limit=600):
+            held = newest.get(view.email)
+            if held is None or view.opened_at > held.opened_at:
+                newest[view.email] = view
+        return sorted(newest.values(), key=lambda v: v.opened_at, reverse=True)
 
     def create_user(self, user: UserAccess, *, actor: str, reason: str) -> UserAccess:
         self._who_and_why(actor, reason)

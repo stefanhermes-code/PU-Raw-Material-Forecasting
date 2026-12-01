@@ -421,3 +421,68 @@ class PlatformAdminCredential:
     password_salt: str
     password_iterations: int
     password_set_at: datetime
+
+
+# --- what a customer did ------------------------------------------------------------------------
+# v2.1. Until now the application knew who a customer was and nothing about whether they ever
+# came. The sign-in checked a password and wrote nothing; a page opened and left no trace. So
+# "has Duroflex ever signed in?" could only be answered by the one bit `UserCredential.must_change`
+# carries, and "what are they looking at?" could not be answered at all.
+#
+# Two records, both append-only, both written where the thing happens and never edited afterwards.
+# They are evidence, not state: nothing in the application reads them to decide anything, which is
+# why a failed write is a line in the log and never a refused sign-in.
+
+# The password and the address did open an account, and the entitlement opened the application.
+SIGN_IN_OK = "OK"
+# The pair did not open an account: no such address, no password handed out yet, or a wrong one.
+# Which of the three is kept in `detail`, for Stefan, and was never said on the sign-in screen.
+SIGN_IN_REFUSED = "REFUSED"
+# The password was right and the door still did not open: a contract that has run out, a user
+# switched off, an entitlement without application access. Worth telling apart from REFUSED,
+# because this is a customer with a real account who could not get in - somebody should call them.
+SIGN_IN_BLOCKED = "BLOCKED"
+SIGN_IN_OUTCOMES = (SIGN_IN_OK, SIGN_IN_REFUSED, SIGN_IN_BLOCKED)
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """One attempt at the application's own front door, whether or not it opened.
+
+    Keyed on nothing a customer controls: the id is minted here, so re-reading the log cannot
+    merge two attempts that happened a second apart.
+
+    `company_id` and `user_id` are empty on a REFUSED attempt, because an address that opens no
+    account belongs to no company - and the attempt is still worth keeping, since a run of them
+    against one address is the only sign of somebody guessing.
+    """
+
+    sign_in_id: str
+    email: str
+    outcome: str
+    happened_at: datetime
+    company_id: str = ""
+    user_id: str = ""
+    detail: str = ""
+
+    @property
+    def opened(self) -> bool:
+        return self.outcome == SIGN_IN_OK
+
+
+@dataclass(frozen=True)
+class PageView:
+    """A signed-in reader opening one of the application's pages.
+
+    Not one row per click. Streamlit runs the whole script again on every widget a reader touches,
+    so the page they are on is reported dozens of times an hour; what is written here is a page
+    they *arrived at*, and a repeat only once the page has been held for a while. `app.py` decides
+    that, and the rule is written there - this record just carries what it decided.
+    """
+
+    view_id: str
+    email: str
+    page: str
+    opened_at: datetime
+    company_id: str = ""
+    user_id: str = ""

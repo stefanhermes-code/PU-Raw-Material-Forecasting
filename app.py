@@ -518,6 +518,59 @@ def resolve_runtime_access() -> RuntimeAccess | None:
         st.stop()
 
 
+# How long one reader may sit on one page before it is written down again. Five minutes, against
+# the quarter of an hour that counts somebody as still here (`STILL_HERE` in the service): a reader
+# who leaves a forecast open all afternoon keeps saying so, and so never falls out of "here now"
+# between one row and the next.
+PAGE_VIEW_REFRESH = timedelta(minutes=5)
+# What the session remembers about what it has already written down.
+PAGE_VIEW_LAST = "page_view_last_page"
+PAGE_VIEW_AT = "page_view_last_at"
+
+
+def _record_the_page(page: str, runtime_access: RuntimeAccess | None) -> None:
+    """One row when a signed-in reader opens a page - and NOT one per rerun.
+
+    This is the whole difficulty of recording anything in Streamlit. The script runs again from
+    the top on every widget a reader touches: a chemical chosen, an incoterm, a horizon, a chart
+    zoomed. Writing a row each time would have made "pages Duroflex opened" a count of clicks, and
+    spent a connection on the shared store for every one of them.
+
+    So the session carries what was last written. A row goes in when the page is a different one,
+    or when PAGE_VIEW_REFRESH has passed on the same page - which is what makes an afternoon spent
+    on the Forecast page read as an afternoon rather than as one visit.
+
+    The session is updated BEFORE the write, not after. If the store refuses, this must not come
+    straight back on the next rerun and keep hammering a store that is already struggling; the
+    reader's page is not worth a retry loop. The next page, or the next five minutes, will do.
+
+    Nothing is written where nobody is signed in, which is every run on Stefan's own machine: with
+    login off there is no reader to name, and a row saying so would be a row about the furniture.
+    """
+    email = _signed_in_email()
+    if not email:
+        return
+    now = datetime.now(timezone.utc)
+    last_page = st.session_state.get(PAGE_VIEW_LAST)
+    last_at = st.session_state.get(PAGE_VIEW_AT)
+    if (last_page == page and isinstance(last_at, datetime)
+            and now - last_at < PAGE_VIEW_REFRESH):
+        return
+    st.session_state[PAGE_VIEW_LAST] = page
+    st.session_state[PAGE_VIEW_AT] = now
+    # The service swallows its own failure. Building it can fail too - the store may be refusing
+    # connections - and that must not take the page down either.
+    try:
+        build_platform_admin_service().record_page_view(
+            email=email, page=page, at=now,
+            company_id=runtime_access.company.company_id if runtime_access else "",
+            user_id=runtime_access.user.user_id if runtime_access else "",
+        )
+    except Exception:  # noqa: BLE001 - a usage log never decides whether a page opens
+        logging.getLogger(__name__).exception(
+            "the page a reader opened could not be recorded (%s, %s)", email, page)
+
+
 def _scope_allows(value: str, allowed: frozenset[str]) -> bool:
     return "*" in allowed or value.strip().lower() in {str(item).strip().lower() for item in allowed}
 
@@ -7773,6 +7826,11 @@ def main() -> None:
             st.session_state["closing_the_application"] = True
             st.session_state["shutdown_asked"] = True
             st.rerun()
+
+    # Who read what, before the page is drawn. After the navigation, because that is where the
+    # chosen page is known, and not inside each renderer, where four of them would each have to
+    # remember to do it.
+    _record_the_page(page, runtime_access)
 
     # Then it takes over the page: closing stops the engine, the collection run and the delivery
     # worker, and the reader should be looking at what happened rather than at a market while it

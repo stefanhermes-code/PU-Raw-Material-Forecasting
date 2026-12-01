@@ -6,7 +6,7 @@ import weakref
 from datetime import datetime, timezone
 
 from raw_material_forecasting.platform_store import protect_tables
-from sqlalchemy import Boolean, Column, Date, DateTime, Integer, LargeBinary, MetaData, String, Table, Text, delete, insert, select, update
+from sqlalchemy import Boolean, Column, Date, DateTime, Integer, LargeBinary, MetaData, String, Table, Text, delete, func, insert, select, update
 from sqlalchemy.engine import Engine
 
 from .auth import normalise_email
@@ -16,7 +16,10 @@ from .models import (
     Company,
     CompanyEntitlement,
     DeliveryProfile,
+    PageView,
     Recipient,
+    SIGN_IN_OK,
+    SignIn,
     Subscription,
     TemporaryEntitlement,
     UserAccess,
@@ -195,6 +198,33 @@ audits = Table(
     Column("reason", Text, nullable=False),
     Column("effective_date", Date, nullable=False),
     Column("changed_at", DateTime(timezone=True), nullable=False),
+)
+
+
+# --- what a customer did -----------------------------------------------------------------------
+# v2.1. Both append-only. Neither is ever read to decide anything, so neither is indexed beyond its
+# key and neither is listed without a limit: the store's traffic allowance is shared by eight
+# projects, and a usage log that is read in full is the easiest way to spend it.
+sign_ins = Table(
+    "pa_sign_in", metadata,
+    Column("sign_in_id", String, primary_key=True),
+    Column("email", String, nullable=False),
+    Column("company_id", String, nullable=False, server_default=""),
+    Column("user_id", String, nullable=False, server_default=""),
+    Column("outcome", String, nullable=False),
+    # Why it was refused, for Stefan. Never shown to whoever was typing: the sign-in screen says
+    # one thing whatever went wrong, which is the whole point of `SignInRefused`.
+    Column("detail", Text, nullable=False, server_default=""),
+    Column("happened_at", DateTime(timezone=True), nullable=False),
+)
+page_views = Table(
+    "pa_page_view", metadata,
+    Column("view_id", String, primary_key=True),
+    Column("email", String, nullable=False),
+    Column("company_id", String, nullable=False, server_default=""),
+    Column("user_id", String, nullable=False, server_default=""),
+    Column("page", String, nullable=False),
+    Column("opened_at", DateTime(timezone=True), nullable=False),
 )
 
 
@@ -427,8 +457,9 @@ class PlatformAdminRepository:
             "issue_id": issue.issue_id, "subscription_id": issue.subscription_id,
             "company_id": issue.company_id, "edition": issue.edition, "title": issue.title,
             "file_name": issue.file_name, "markets": issue.markets,
-            "size_bytes": issue.size_bytes, "status": issue.status, "made_at": issue.made_at,
-            "made_by": issue.made_by, "sent_at": issue.sent_at, "sent_by": issue.sent_by,
+            "size_bytes": issue.size_bytes, "status": issue.status,
+            "made_at": _as_utc(issue.made_at),
+            "made_by": issue.made_by, "sent_at": _as_utc(issue.sent_at), "sent_by": issue.sent_by,
             "recipients_json": json.dumps(list(issue.recipients)), "mail_id": issue.mail_id,
             "note": issue.note}
 
@@ -473,7 +504,8 @@ class PlatformAdminRepository:
                 mail_id=mail.mail_id, company_id=mail.company_id, purpose=mail.purpose,
                 sender=mail.sender, recipients_json=json.dumps(list(mail.recipients)),
                 subject=mail.subject, attachments_json=json.dumps(list(mail.attachments)),
-                status=mail.status, error=mail.error, sent_at=mail.sent_at, sent_by=mail.sent_by))
+                status=mail.status, error=mail.error, sent_at=_as_utc(mail.sent_at),
+                sent_by=mail.sent_by))
 
     def list_mail(self, limit: int = 200) -> list:
         """The newest emails first. A page of them, never the whole table."""
@@ -629,7 +661,8 @@ class PlatformAdminRepository:
                 audit_id=audit.audit_id, company_id=audit.company_id, entity_type=audit.entity_type,
                 entity_id=audit.entity_id, action=audit.action, actor=audit.actor,
                 old_value_json=audit.old_value_json, new_value_json=audit.new_value_json,
-                reason=audit.reason, effective_date=audit.effective_date, changed_at=audit.changed_at,
+                reason=audit.reason, effective_date=audit.effective_date,
+                changed_at=_as_utc(audit.changed_at),
             ))
 
     def list_audit(self, company_id: str | None = None) -> list[AuditRecord]:
@@ -644,6 +677,121 @@ class PlatformAdminRepository:
             action=r["action"], actor=r["actor"], old_value_json=r["old_value_json"], new_value_json=r["new_value_json"],
             reason=r["reason"], effective_date=r["effective_date"], changed_at=_as_utc(r["changed_at"]),
         ) for r in rows]
+
+    # --- what a customer did ---------------------------------------------------------------------
+
+    def record_sign_in(self, record: SignIn) -> None:
+        """One row, one insert. The caller swallows a failure; this does not hide one.
+
+        `_as_utc` on the way in, and not only on the way out. SQLite keeps a datetime as the text
+        of its wall clock and throws the offset away, so a moment handed over as 22:00 in Bangkok
+        was stored as "22:00" and read back as 22:00 UTC - five hours into the future, against a
+        `since` that every query converts properly. "Sign-ins today" then counted last night's.
+        Found by the test that asks whose day a day is, 1 December 2026.
+        """
+        with self.engine.begin() as conn:
+            conn.execute(insert(sign_ins).values(
+                sign_in_id=record.sign_in_id, email=record.email,
+                company_id=record.company_id, user_id=record.user_id,
+                outcome=record.outcome, detail=record.detail,
+                happened_at=_as_utc(record.happened_at),
+            ))
+
+    def list_sign_ins(self, *, limit: int = 400, company_id: str | None = None,
+                      email: str | None = None) -> list[SignIn]:
+        """The newest attempts first. A page of them, never the whole table."""
+        q = select(sign_ins)
+        if company_id:
+            q = q.where(sign_ins.c.company_id == company_id)
+        if email:
+            q = q.where(sign_ins.c.email == normalise_email(email))
+        q = q.order_by(sign_ins.c.happened_at.desc(), sign_ins.c.sign_in_id.desc()).limit(int(limit))
+        with self.engine.connect() as conn:
+            rows = conn.execute(q).mappings().all()
+        return [SignIn(
+            sign_in_id=r["sign_in_id"], email=r["email"], outcome=r["outcome"],
+            happened_at=_as_utc(r["happened_at"]), company_id=r["company_id"] or "",
+            user_id=r["user_id"] or "", detail=r["detail"] or "",
+        ) for r in rows]
+
+    def last_sign_in_by_email(self, company_id: str | None = None) -> dict[str, datetime]:
+        """When each address last got in, as one question to the store.
+
+        The Users list wants this against every row. Asked per row it would be one query a user,
+        on a page that already asks for a credential a user; grouped here it is one, whether the
+        company has two accounts or twenty.
+
+        Successful sign-ins only. A column headed "Last signed in" that counted somebody's failed
+        attempts would say an account is in use when nobody has ever opened it.
+        """
+        q = (select(sign_ins.c.email, func.max(sign_ins.c.happened_at))
+             .where(sign_ins.c.outcome == SIGN_IN_OK)
+             .group_by(sign_ins.c.email))
+        if company_id:
+            q = q.where(sign_ins.c.company_id == company_id)
+        with self.engine.connect() as conn:
+            rows = conn.execute(q).all()
+        return {str(email): _as_utc(when) for email, when in rows if when is not None}
+
+    def sign_in_counts_since(self, since: datetime) -> dict[str, int]:
+        """How many attempts of each outcome since a moment, counted in the store.
+
+        Counted there and not here: "how many sign-ins today" asked by reading a page of the newest
+        rows and filtering them is wrong on the one day it matters - the day somebody is hammering
+        the door, when the rows that matter are the ones past the page limit.
+        """
+        q = (select(sign_ins.c.outcome, func.count())
+             .where(sign_ins.c.happened_at >= _as_utc(since))
+             .group_by(sign_ins.c.outcome))
+        with self.engine.connect() as conn:
+            return {str(outcome): int(count) for outcome, count in conn.execute(q).all()}
+
+    def record_page_view(self, record: PageView) -> None:
+        # `_as_utc` for the same reason as `record_sign_in` above: the store must never hold a
+        # wall-clock time, because nothing it is later compared against is one.
+        with self.engine.begin() as conn:
+            conn.execute(insert(page_views).values(
+                view_id=record.view_id, email=record.email, company_id=record.company_id,
+                user_id=record.user_id, page=record.page, opened_at=_as_utc(record.opened_at),
+            ))
+
+    def list_page_views(self, *, limit: int = 600, company_id: str | None = None,
+                        since: datetime | None = None) -> list[PageView]:
+        q = select(page_views)
+        if company_id:
+            q = q.where(page_views.c.company_id == company_id)
+        if since is not None:
+            q = q.where(page_views.c.opened_at >= _as_utc(since))
+        q = q.order_by(page_views.c.opened_at.desc(), page_views.c.view_id.desc()).limit(int(limit))
+        with self.engine.connect() as conn:
+            rows = conn.execute(q).mappings().all()
+        return [PageView(
+            view_id=r["view_id"], email=r["email"], page=r["page"],
+            opened_at=_as_utc(r["opened_at"]), company_id=r["company_id"] or "",
+            user_id=r["user_id"] or "",
+        ) for r in rows]
+
+    def page_view_counts(self, *, since: datetime | None = None,
+                         company_id: str | None = None) -> list[tuple[str, str, str, int, datetime]]:
+        """How often each company, address and page was opened, counted in the store.
+
+        Counted there and not here on purpose: "what has Duroflex looked at since September" over
+        a year of rows is a few hundred bytes back if the store does the counting and every row
+        they ever opened if this does.
+        """
+        q = select(
+            page_views.c.company_id, page_views.c.email, page_views.c.page,
+            func.count().label("opened"), func.max(page_views.c.opened_at).label("last"),
+        ).group_by(page_views.c.company_id, page_views.c.email, page_views.c.page)
+        if since is not None:
+            q = q.where(page_views.c.opened_at >= _as_utc(since))
+        if company_id:
+            q = q.where(page_views.c.company_id == company_id)
+        q = q.order_by(func.max(page_views.c.opened_at).desc())
+        with self.engine.connect() as conn:
+            rows = conn.execute(q).all()
+        return [(str(company or ""), str(email), str(page), int(opened), _as_utc(last))
+                for company, email, page, opened, last in rows]
 
     # --- chemical routes -------------------------------------------------------------------------
 
