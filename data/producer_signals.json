@@ -1,5 +1,34 @@
 [
   {
+    "signal_id": "step6-d11a1369-4bf9-47b4-bc0a-d6f095a68640",
+    "source_id": "longzhong_tdi",
+    "producer": "Hualu Hengsheng",
+    "actor": "Hualu Hengsheng",
+    "producer_named": true,
+    "chemical": "DMF",
+    "chemical_relationship": "NONE",
+    "chemical_relevance": "Polyurethane chain, no direct link to the portfolio",
+    "geography": "China",
+    "category": "PRICE_ACTION",
+    "what_changed": "Hualu Hengsheng issued a DMF price update",
+    "source_headline": "[DMF]：山东华鲁恒升DMF12月价格快讯",
+    "announced_at": "2026-12-01",
+    "effective_from": null,
+    "effective_to": null,
+    "status": "ANNOUNCED",
+    "market_relevance": "Polyurethane chain, no direct link to the portfolio.",
+    "verification_status": "VERIFIED",
+    "source_url": "https://www.mysteel.com/oilchem/a/26120110/863AB58E9A70BA25.html",
+    "source_date": "2026-12-01",
+    "evidence_tier": "NAMED_SINGLE_SOURCE",
+    "confidence": "SINGLE_SOURCE",
+    "corroborating_publishers": [
+      "MYSTEEL_LONGZHONG"
+    ],
+    "price_check": "NO_DATA",
+    "evidence_note": "Reported by Longzhong, one source so far."
+  },
+  {
     "signal_id": "step6-173f72f4-9ffd-4451-8072-8e709ff43733",
     "source_id": "longzhong_tdi",
     "producer": "Hangjin Technology",

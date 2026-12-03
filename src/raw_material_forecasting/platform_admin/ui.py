@@ -2083,43 +2083,64 @@ def _render_pages_opened(service: PlatformAdminService) -> None:
     ]), width="stretch", hide_index=True)
 
 
-def _authenticate(service: PlatformAdminService) -> None:
+def _authenticate(service: PlatformAdminService, internal_renderers=None) -> None:
+    """The admin door, drawn like the rest of the application instead of like a bare form.
+
+    Stefan, 3 December 2026: *"Why do I get this crappy login when I use the Admin app login?"*
+
+    Because this is the one screen in the product that never got the banner. The customer's door
+    has carried it since `resolve_runtime_access` was written; this one stops the script before
+    `render_platform_admin` reaches the line that asks for it, so everything below - banner,
+    gauge, caption, version - was dead code at sign-in time. It asks for the banner itself now,
+    and stands the form in the same narrow column the customer sign-in uses. A password box the
+    full width of a wide-layout page was most of what made it look unfinished.
+    """
     if not login_enabled():
         return
 
     if st.session_state.get("platform_admin_auth_email") == PLATFORM_ADMIN_EMAIL:
         return
 
-    st.title("HTC Platform Admin")
-    if not service.platform_admin_password_is_set():
-        st.caption("First login: set the Platform Admin password")
-        with st.form("admin_first_login"):
-            email = st.text_input("Admin email")
-            password = st.text_input("Set Platform Admin password", type="password")
-            confirm = st.text_input("Confirm password", type="password")
-            submitted = st.form_submit_button("Set password and sign in", type="primary")
-        if submitted:
-            if password != confirm:
-                st.error("Passwords do not match")
-            else:
-                try:
-                    service.set_initial_platform_admin_password(email, password)
-                except PlatformAdminError as exc:
-                    st.error(str(exc))
-                else:
-                    st.session_state["platform_admin_auth_email"] = PLATFORM_ADMIN_EMAIL
-                    st.rerun()
-        st.stop()
+    banner = (internal_renderers or {}).get("Brand header")
+    if callable(banner):
+        banner()
+    else:
+        st.title("HTC Platform Admin")
 
-    with st.form("admin_login"):
-        email = st.text_input("Admin email")
-        password = st.text_input("Password", type="password")
-        submitted = st.form_submit_button("Sign in", type="primary")
-    if submitted:
-        if service.verify_platform_admin_password(email, password):
-            st.session_state["platform_admin_auth_email"] = PLATFORM_ADMIN_EMAIL
-            st.rerun()
-        st.error("Invalid Platform Admin credentials")
+    left, _right = st.columns([1.1, 1.9])
+    with left:
+        st.markdown("### Platform Admin")
+        if not service.platform_admin_password_is_set():
+            st.caption("First login: set the Platform Admin password")
+            with st.form("admin_first_login"):
+                email = st.text_input("Admin email")
+                password = st.text_input("Set Platform Admin password", type="password")
+                confirm = st.text_input("Confirm password", type="password")
+                submitted = st.form_submit_button("Set password and sign in", type="primary",
+                                                  width="stretch")
+            if submitted:
+                if password != confirm:
+                    st.error("Passwords do not match")
+                else:
+                    try:
+                        service.set_initial_platform_admin_password(email, password)
+                    except PlatformAdminError as exc:
+                        st.error(str(exc))
+                    else:
+                        st.session_state["platform_admin_auth_email"] = PLATFORM_ADMIN_EMAIL
+                        st.rerun()
+            st.stop()
+
+        with st.form("admin_login"):
+            email = st.text_input("Admin email")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+        if submitted:
+            if service.verify_platform_admin_password(email, password):
+                st.session_state["platform_admin_auth_email"] = PLATFORM_ADMIN_EMAIL
+                st.rerun()
+            st.error("Invalid Platform Admin credentials")
+        st.caption("HTC's own door. Customers sign in on the application itself.")
     st.stop()
 
 
@@ -2164,8 +2185,8 @@ def _sign_out_of_platform_admin() -> None:
 
 def render_platform_admin(internal_renderers: dict[str, object] | None = None) -> None:
     service = build_service()
-    _authenticate(service)
     internal_renderers = internal_renderers or {}
+    _authenticate(service, internal_renderers)
 
     # Closing is a thing you do to an application running on your own machine. On a published
     # deployment the same button sends SIGTERM to the one process serving everybody, so `app.py`

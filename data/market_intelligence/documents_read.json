@@ -539,6 +539,11 @@
       "sha": "6a54f2ae6aba7b9d94970dbbf6702d2408c173686eb8108afb3275e6866a6bc5",
       "day": "2026-11-23",
       "chars": 7946
+    },
+    "C:\\Users\\Stefan Hermes\\OneDrive - Foam Innovations & Solutions\\Documenten\\Bedrijven\\HTC\\HTC GLOBAL INTERNAL FOLDER\\Articles and LeadMagnets\\PU Disruption report\\2026-12-02 - Strait of Hormuz PU Supply Chain Special Report.docx|2650720|1796183493": {
+      "sha": "862cea3bb4304c220e2d5704521631b35ac12cd9b305b6b11c829b1003de150a",
+      "day": "2026-12-02",
+      "chars": 10219
     }
   },
   "read": [
@@ -975,6 +980,13 @@
       "folder": "Global PU Industry Briefing",
       "name": "2026-11-16 - Global Polyurethane Industry Briefing.docx",
       "read_on": "2026-11-25"
+    },
+    {
+      "sha": "862cea3bb4304c220e2d5704521631b35ac12cd9b305b6b11c829b1003de150a",
+      "day": "2026-12-02",
+      "folder": "PU Disruption report",
+      "name": "2026-12-02 - Strait of Hormuz PU Supply Chain Special Report.docx",
+      "read_on": "2026-12-02"
     }
   ]
 }
