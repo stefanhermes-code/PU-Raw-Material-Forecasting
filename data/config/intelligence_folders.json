@@ -4,10 +4,13 @@
     {
       "name": "Global PU Industry Briefing",
       "kind": "briefing",
+      "note": "The briefing folder moved out of the Observatory product folder and in beside the disruption report, under Articles and LeadMagnets, some time after 25 November 2026. Nothing said so: the folder it used to be in simply stopped existing, the watch went quiet, and the briefing of 30 November was never read. The place it is in now is first and the place it used to be is last, because a path that no longer exists costs nothing and a briefing that is never read costs a week.",
       "paths": [
+        "${HOME}/OneDrive - Foam Innovations & Solutions/Documenten/Bedrijven/HTC/HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/Global PU Industry Briefing",
+        "${PROJECT}/../../../HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/Global PU Industry Briefing",
+        "${HOME}/mnt/HTC/HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/Global PU Industry Briefing",
         "${HOME}/OneDrive - Foam Innovations & Solutions/Documenten/Bedrijven/HTC/PRODUCTS/12. Polyurethane Observatory/Global PU Industry Briefing",
-        "${PROJECT}/../../12. Polyurethane Observatory/Global PU Industry Briefing",
-        "${HOME}/mnt/HTC/PRODUCTS/12. Polyurethane Observatory/Global PU Industry Briefing"
+        "${PROJECT}/../../12. Polyurethane Observatory/Global PU Industry Briefing"
       ],
       "patterns": [
         "*Industry Briefing*.docx",
@@ -40,6 +43,23 @@
         "${HOME}/OneDrive - Foam Innovations & Solutions/Documenten/Bedrijven/HTC/PRODUCTS/20. Raw Material Forecasting/Global Pricing Report for Import",
         "${PROJECT}/../Global Pricing Report for Import",
         "${HOME}/mnt/20. Raw Material Forecasting/Global Pricing Report for Import"
+      ],
+      "patterns": [
+        "*Price Monitor*.docx",
+        "*Price_Monitor*.docx",
+        "*Price Monitor*.pdf",
+        "*Price_Monitor*.pdf"
+      ],
+      "rights_class": "INTERNAL_ONLY"
+    },
+    {
+      "name": "Global Pricing Report with the briefings",
+      "kind": "monitor",
+      "note": "The same Price Monitor, filed in the briefing folder instead of its own. On 3 December 2026 the monitor of that day was in 'Articles and LeadMagnets/Global PU Industry Briefing' while 'Global Pricing Report for Import' still ended at 18 November. A folder entry resolves to ONE place - the first on its list that exists - so the monitor's own folder, which does exist, would win and the newer report would never be seen. Hence a second entry rather than a second path. The patterns take only the monitor, so the briefings beside it are not read twice, and a report that is in both folders is read once anyway: the watch compares content, not file names. Same report family as 'Global Pricing Report for Import', so the rights class Stefan stated for that family is the one it carries.",
+      "paths": [
+        "${HOME}/OneDrive - Foam Innovations & Solutions/Documenten/Bedrijven/HTC/HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/Global PU Industry Briefing",
+        "${PROJECT}/../../../HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/Global PU Industry Briefing",
+        "${HOME}/mnt/HTC/HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/Global PU Industry Briefing"
       ],
       "patterns": [
         "*Price Monitor*.docx",

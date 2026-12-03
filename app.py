@@ -5556,6 +5556,17 @@ def _pick_from_the_watched_folders():
     about itself and reports what it could not read; a single document still goes to the review
     screen.
     """
+    # A published deployment has none of these folders and never will. They are folders on HTC
+    # Global's own machine - OneDrive paths under a home folder that does not exist on a host -
+    # and the publish script copies none of them. So on Streamlit Community Cloud the page drew
+    # five warnings that no amount of fixing could clear, which is how a page teaches its reader
+    # to ignore warnings. Stefan, 3 December 2026, looking at the live site: "Some issue with the
+    # reports". The warning is for the machine where a folder can actually be put back.
+    if HOSTED_DEPLOYMENT:
+        st.caption("The watched folders are on HTC Global's own machine, and what is read there "
+                   "arrives here with a release. To read a document now, drop it in below.")
+        return None
+
     folders, waiting, watch = _watched_arrivals()
     for folder in folders:
         if folder.missing:

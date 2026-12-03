@@ -65,10 +65,19 @@ class Outcome:
     # Reports that state no classification. They are not held back - they are read for signals
     # instead - but the chain has no reading for that day and the run should say so.
     ungraded: list[tuple[str, int]] = field(default_factory=list)
+    # Folders that are not where the configuration says they are. A round over a folder that has
+    # moved reads nothing and reports success, which is indistinguishable from a quiet week - the
+    # briefing folder moved out of the Observatory folder at the end of November 2026 and the
+    # briefing of the 30th went unread until Stefan happened to open the Import page. The page
+    # said so from the start; the round that runs without a person did not, and the round is the
+    # one nobody is watching.
+    missing: list[tuple[str, str]] = field(default_factory=list)
 
     def lines(self) -> list[str]:
         out = [f"{self.read} documents read: {self.developments} developments, "
                f"{self.conditions} chain readings, {self.prices} prices, {self.events} events."]
+        for name, where in self.missing:
+            out.append(f"  NOT WATCHED: {name} is not at {where} - nothing in it can be read.")
         if self.ungraded:
             out.append(f"  {len(self.ungraded)} stated no classification and were read for signals "
                        f"instead; the chain has no reading for those days.")
@@ -131,6 +140,8 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
     """
     outcome = Outcome()
     folders = list(folders if folders is not None else watch.folders())
+    outcome.missing = [(folder.name, str(folder.path)) for folder in folders
+                       if getattr(folder, "missing", False)]
     held = watch.held_documents(recorded.load(data_dir), supply_conditions.load(data_dir))
     arrivals = watch.unread(folders, data_dir=data_dir, held=held)
     rights_of = {folder.name: str(getattr(folder, "rights_class", "") or "") for folder in folders}
