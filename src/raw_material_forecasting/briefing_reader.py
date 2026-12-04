@@ -32,8 +32,15 @@ MONTHS = {
 # Tosoh timing remains a market indication" is an indication, because half of it is.
 CONFIRMED, INDICATION, UNCONFIRMED, UNKNOWN = "CONFIRMED", "INDICATION", "UNCONFIRMED", "UNKNOWN"
 _WEAK = ("unconfirmed", "not independently", "no transaction announced", "no confirming")
+# The PU Science Briefing's own three words for a disclosure that is documented but early: a
+# published patent application, a conference paper, a development written up by an industry body.
+# Each is a real document and none is a confirmed commercial fact, which is what INDICATION is for.
+# Left out of the lists they read UNKNOWN, and an item that reads UNKNOWN is stored and then not
+# printed - four of the first seventeen science items, read and then kept from the reader.
 _MIDDLE = ("indication", "reported by", "reported through", "market report", "not transaction",
-           "partly based", "based on sources", "from sources")
+           "partly based", "based on sources", "from sources",
+           "patent application", "conference technical disclosure",
+           "industrial technical development")
 _STRONG = ("confirmed", "official", "peer-reviewed", "regulatory disclosure", "announcement")
 
 # Which chemical a scope line is talking about, in our own codes. Bare MDI covers both the polymeric
@@ -80,14 +87,24 @@ TYPE_WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("launch", "introduces", "commercialis", "commercializ", "catalyst", "product"), "Product"),
 )
 
-_ITEM = re.compile(r"^(\d{1,2})\.\s+(\S.*)$")
+# "1. Headline" in every briefing since 13 November 2026, and "1  Headline" - two spaces, no
+# stop - in the PU Science Briefing of 23 October. One October issue is not worth a second reader,
+# and two spaces after a lone one or two digit number is not something prose does.
+_ITEM = re.compile(r"^(\d{1,2})(?:\.\s+|  +)(\S.*)$")
 _DAY = re.compile(
     r"\b(?:on|dated|from|since|of|effective|beginning|starting)\s+(\d{1,2})\s+"
     r"([A-Za-z]+)(?:\s+(\d{4}))?\b", re.I)
 # "7-13 September 2026" and "28 September-4 October 2026" are both written, and the second one has
 # a month on each side of the dash.
+# THE WEEK IS ALSO STATED IN THE HEADER, and in the PU Science Briefing it is stated ONLY there:
+# "REPORTING WINDOW  28 November to 4 December 2026". The Industry Briefing repeats it over its
+# items as "Material developments | 23-29 November 2026", which is what this matched and all it
+# matched - so a briefing that says its week once, at the top, yielded no week at all, and an item
+# with no week is an item with no date. Both openers are read, and where a document carries both
+# they agree.
 _PERIOD = re.compile(
-    r"(?:identified:|developments\s*\|)\s*(\d{1,2})\s*(?:([A-Za-z]+)\s*)?(?:-|\u2013|\u2014|to)\s*"
+    r"(?:identified:|developments\s*\||reporting\s+(?:window|period))\s*"
+    r"(\d{1,2})\s*(?:([A-Za-z]+)\s*)?(?:-|\u2013|\u2014|to)\s*"
     r"(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})",
     re.I)
 
@@ -167,8 +184,17 @@ def looks_like_a_briefing(text: str) -> bool:
     head = (text or "")[:2000].lower()
     # "Consequential developments identified" until October, "Consequential industry developments"
     # from November. The two words are what the document is; the one between them is not.
-    return ("polyurethane" in head and "briefing" in head
-            and "consequential" in head and "developments" in head)
+    #
+    # Or a stated reporting window, which is what the PU Science Briefing has instead. It says
+    # "consequential" in some weeks and not in others - the word belongs to the Industry
+    # Briefing's phrasing, not to the family - so three of the five issues to 4 December 2026 were
+    # not recognised as briefings at all. A document that names polyurethane, calls itself a
+    # briefing and states the window it covers is a briefing.
+    if "polyurethane" not in head or "briefing" not in head:
+        return False
+    if "consequential" in head and "developments" in head:
+        return True
+    return "reporting window" in head or "reporting period" in head
 
 
 def _month(word: str) -> int | None:

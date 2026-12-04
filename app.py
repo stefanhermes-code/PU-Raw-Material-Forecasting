@@ -7619,9 +7619,28 @@ def _price_monitor_markets(scope, tell=None) -> list[dict] | None:
     if not horizons:
         return []
     currency = display_currency()
+    # The intelligence that goes under each market's forecast, read once for the whole edition.
+    #
+    # The signal feed and the route graph are one file each and the same for every market, so they
+    # are read here rather than forty-six times. The roster and the pipeline are per market and are
+    # read in the loop. The reader's entitlement decides which signals are visible, exactly as it
+    # does on the Market Intelligence page.
+    feed = load_producer_signals(PRODUCER_SIGNALS_PATH)
+    try:
+        routes = load_chemical_route_graph()
+    except (OSError, ValueError):
+        routes = None
     same_release = _engine_is_this_release()
     chemicals = chemicals_within_entitlement(customer_catalogue.chemicals_offered(drawable),
                                              scope.chemicals)
+    # Which of the subscription's chemicals we read a published price for today, under the names a
+    # reader sees. The edition's closing coverage page uses it to tell a chemical that is waiting
+    # for a forecast from one that is only a step in the chain; neither the route graph nor the
+    # report can know that, because it is a fact about the store.
+    priced_chemicals = frozenset(
+        _display_market_dimension(one) for one in
+        chemicals_within_entitlement(customer_catalogue.chemicals_offered(priced_now),
+                                     scope.chemicals))
     wanted: list[tuple[str, str, str, tuple[str, ...]]] = []
     for chemical in _alphabetical(chemicals, display_chemical):
         geographies = filter_entitled_values(geographies_with_a_market(drawable, chemical),
@@ -7662,8 +7681,37 @@ def _price_monitor_markets(scope, tell=None) -> list[dict] | None:
             "today_price": (units.with_unit(f"{currency} {today_value:,.0f}")
                             if today_value is not None else ""),
             "priced": str(today_day or ""),
+            "intelligence": _monitor_intelligence(chemical, origin, feed, routes, scope),
+            "priced_chemicals": priced_chemicals,
         })
     return entries
+
+
+def _monitor_intelligence(chemical: str, geography: str, feed, routes, scope) -> dict:
+    """What is known about supply in one market, for the page the Monitor gives that market.
+
+    Nothing new is read or decided here: the roster and the pipeline come from the same two
+    loaders the Market Intelligence page calls, the signals from the same feed narrowed by the
+    same entitlement, and the developments, the condition and the Impact lines are computed by
+    `mi_report.payload_for`, which is the one place that turns the three into what a reader sees.
+
+    A market we hold no intelligence for returns an empty payload and the Monitor prints no
+    section for it, rather than a heading over "nothing recorded yet".
+    """
+    if not market_intelligence.has_intelligence(chemical, geography):
+        return {}
+    entitled = getattr(scope, "chemicals", None)
+    allowed = [chemical] if entitled is None else [c for c in [chemical]
+                                                   if _scope_allows(c, entitled)]
+    try:
+        return mi_report.payload_for(
+            market_intelligence.load_plants(chemical=chemical, geography=geography),
+            market_intelligence.load_pipeline(chemical=chemical, geography=geography),
+            customer_visible_signals(feed, chemicals=allowed or entitled),
+            chemical=chemical, geography=geography, graph=routes)
+    except (OSError, ValueError):
+        # An edition is worth sending without one market's roster. It is not worth losing.
+        return {}
 
 
 def _platform_admin_internal_renderers() -> dict[str, object]:

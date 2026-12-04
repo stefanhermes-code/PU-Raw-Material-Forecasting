@@ -130,6 +130,23 @@ def subtitle(subscription: Subscription) -> str:
     return " · ".join(_words(subscription))
 
 
+def coverage(subscription: Subscription, graph=None) -> dict[str, object]:
+    """What this subscription covers, for the page that closes an edition.
+
+    Stefan, 4 December 2026: *"I need to have a list of chemicals covered in each group."* The
+    edition carries the markets that hold a forecast today, which is fewer than what was bought,
+    and a customer cannot tell the difference from the markets alone. So the last page of the
+    report is the group they bought, written out: its raw materials, their feedstocks, and which
+    of them this edition reached.
+
+    `products.group_coverage` is the list. Nothing is named here that the price list does not
+    sell, because both read the same `GROUPS`.
+    """
+    group_name, regions = _words(subscription)
+    return {**products.group_coverage(subscription.material_group, graph),
+            "name": group_name, "regions": regions}
+
+
 def _for_a_file_name(text: str) -> str:
     return "-".join("".join(ch if ch.isalnum() else " " for ch in text).split())
 

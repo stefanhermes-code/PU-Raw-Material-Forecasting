@@ -1,5 +1,34 @@
 [
   {
+    "signal_id": "step6-7e1d417c-c18a-4355-bd8a-af81d8ee5bd8",
+    "source_id": "covestro_press",
+    "producer": "Covestro",
+    "actor": "Covestro",
+    "producer_named": true,
+    "chemical": "",
+    "chemical_relationship": "",
+    "chemical_relevance": "",
+    "geography": "China",
+    "category": "CAPACITY_INVESTMENT",
+    "what_changed": "Covestro is investing in capacity",
+    "source_headline": "科思创战略投资塑料回收企业奥塞尔，增强循环供应链",
+    "announced_at": "2026-12-03",
+    "effective_from": null,
+    "effective_to": null,
+    "status": "ANNOUNCED",
+    "market_relevance": "",
+    "verification_status": "VERIFIED",
+    "source_url": "https://www.covestro.com/press/zh-chs/covestro-invests-in-plastics-recycler-ausell-to-strengthen-circular-supply-chain-cn/",
+    "source_date": "2026-12-03",
+    "evidence_tier": "PRODUCER_DIRECT",
+    "confidence": "CONFIRMED",
+    "corroborating_publishers": [
+      "COVESTRO"
+    ],
+    "price_check": "NOT_APPLICABLE",
+    "evidence_note": "Announced by the producer."
+  },
+  {
     "signal_id": "step6-d11a1369-4bf9-47b4-bc0a-d6f095a68640",
     "source_id": "longzhong_tdi",
     "producer": "Hualu Hengsheng",

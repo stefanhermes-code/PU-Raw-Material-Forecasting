@@ -67,13 +67,22 @@ OFFERS: tuple[Offer, ...] = (
 )
 _OFFER = {offer.key: offer for offer in OFFERS}
 
-# What the application can actually do for a customer who holds each product, today. Direct Access
-# works. The other two are recorded and priced, and nothing is sent: the application cannot send an
-# email yet (WP2), makes no report for a subscription (WP4) and raises no alert (WP5). The screen
-# says so beside the choice, so that a product is not sold on the strength of having been saved.
-DELIVERED_TODAY = {DIRECT_ACCESS: True, PRICE_MONITOR: False, FORECAST_ALERTS: False}
+# What the application can actually do for a customer who holds each product, today. The screen says
+# so beside the choice, so that a product is not sold on the strength of having been saved.
+#
+# Direct Access works. The Price Monitor works since WP4 (v1.2.136): Platform Admin makes the
+# edition for a subscription, keeps it, shows the email, and sends it to the customer's recipients
+# with the document attached. Only Forecast Alerts is still recorded and priced with nothing sent.
+#
+# This line said PRICE_MONITOR: False until 4 December 2026, three releases after WP4 landed, so
+# the Products page warned "the report is not yet made or sent for a subscription" on the very
+# screen where that subscription is sold. Found while answering Stefan's question of that day -
+# *"is this now the report that we use for delivery, or just a sample?"* - which is the question
+# the stale warning would have answered wrongly.
+DELIVERED_TODAY = {DIRECT_ACCESS: True, PRICE_MONITOR: True, FORECAST_ALERTS: False}
+# A sentence for every product above that is False, and for no other: a False with nothing to say
+# about it should raise on the page rather than pass quietly.
 NOT_DELIVERED_YET = {
-    PRICE_MONITOR: "Recorded and priced. The report is not yet made or sent for a subscription.",
     FORECAST_ALERTS: "Recorded and priced. No alert is raised or sent yet.",
 }
 
@@ -377,6 +386,58 @@ def feedstocks(material_group: str, graph=None) -> tuple[str, ...]:
                                                    max_priced_steps=99):
             found.add(candidate.chemical)
     return tuple(sorted(found - set(held.materials)))
+
+
+def reader_name(code: str, graph=None) -> str:
+    """What a customer should see a chemical called: "PMDI" -> "pMDI", "CRUDE_OIL" -> "Crude oil".
+
+    The application's own name wins where it has one, then the route graph's curated name, then the
+    code made readable. Exactly the order `period_report.route_chain` reads a chain's boxes in, and
+    for the same reason: `chemicals.DISPLAY_NAMES` deliberately holds only the names the trade
+    writes differently from the store, so a code it does not carry is not an error to shout about -
+    it is a code whose name lives in the graph.
+
+    Written for the coverage list a customer is sent (4 December 2026). Before it, the only list of
+    a group's feedstocks ran through `display_chemical` alone, so twenty-three of the thirty-five
+    reached the page as CARBON_MONOXIDE, REFINERY_NAPHTHA and ISOBUTYRALDEHYDE.
+    """
+    from raw_material_forecasting.chemicals import display_chemical
+
+    text = str(code or "").strip()
+    if not text:
+        return ""
+    ours = display_chemical(text)
+    if ours != text:
+        return ours
+    node = (graph or route_graph()).node(text)
+    curated = str(getattr(node, "display_name", "") or "").strip()
+    return curated or text.replace("_", " ").capitalize()
+
+
+def group_coverage(material_group: str, graph=None) -> dict[str, object]:
+    """What a group covers, as a customer reads it: the name, the materials, the feedstocks.
+
+    One place, so the coverage table in the Price Monitor, the Products page and the price list
+    cannot come to disagree about what was sold. Full Chain has no list - it is the whole tracked
+    catalogue - and says so in `said` rather than returning a list that would go stale.
+
+    WHAT IS NOT HERE is which of them we actually hold a price for. The group's feedstocks are
+    "every chemical upstream, to the top of the chain", which is Stefan's rule as he stated it and
+    is not narrowed here - so the list reaches oxygen, hydrogen and sucrose, and the route graph
+    marks all thirty-five of them `price_tracked`, which separates nothing. Whether a chemical is
+    a market we read today is a fact about the store, so the caller that has the store supplies it
+    (`page_reports._coverage_section` takes it as `priced`). Nothing is guessed here.
+    """
+    held = group(material_group)
+    graph = graph or (route_graph() if held.materials else None)
+    return {
+        "code": held.code,
+        "name": held.name,
+        "said": held.said,
+        "materials": tuple(reader_name(code, graph) for code in held.materials),
+        "feedstocks": tuple(sorted(reader_name(code, graph)
+                                   for code in feedstocks(held.code, graph))),
+    }
 
 
 # ------------------------------------------------------------------------------- a choice as a scope

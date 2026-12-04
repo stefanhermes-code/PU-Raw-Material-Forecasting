@@ -21,6 +21,23 @@
       "rights_class": "INTERNAL_ONLY"
     },
     {
+      "name": "PU Science Briefing",
+      "kind": "briefing",
+      "note": "The weekly science briefing - polyurethane materials, flexible foam manufacturing and circularity. A fifth report family, running since 23 October 2026 and never read by this application because nothing watched its folder; added on Stefan's word, 4 December 2026. It is laid out like the Industry Briefing - numbered items, a Status line, a stated reporting window - and it is read by the same reader. It quotes no prices, so it yields developments only. Same rights class as the other reports HTC writes itself.",
+      "paths": [
+        "${HOME}/OneDrive - Foam Innovations & Solutions/Documenten/Bedrijven/HTC/HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/PU Science",
+        "${PROJECT}/../../../HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/PU Science",
+        "${HOME}/mnt/HTC/HTC GLOBAL INTERNAL FOLDER/Articles and LeadMagnets/PU Science"
+      ],
+      "patterns": [
+        "*Science Briefing*.docx",
+        "*Science_Briefing*.docx",
+        "*Science Briefing*.pdf",
+        "*Science_Briefing*.pdf"
+      ],
+      "rights_class": "INTERNAL_ONLY"
+    },
+    {
       "name": "PU Disruption report",
       "kind": "condition",
       "paths": [

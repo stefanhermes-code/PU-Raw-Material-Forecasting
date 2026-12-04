@@ -554,6 +554,31 @@
       "sha": "d4aa319fdfefa5cb648072345c40ee8a2e5716fe8697c635923fcb935beeaa70",
       "day": "2026-11-30",
       "chars": 3133
+    },
+    "C:\\Users\\Stefan Hermes\\OneDrive - Foam Innovations & Solutions\\Documenten\\Bedrijven\\HTC\\HTC GLOBAL INTERNAL FOLDER\\Articles and LeadMagnets\\PU Science\\2026-12-04 - PU Science Briefing.docx|1043437|1796346866": {
+      "sha": "44b7627a8059466249a3afa0d8c080e36251796fbfa58338408fa5ab84596a82",
+      "day": "",
+      "chars": 9111
+    },
+    "C:\\Users\\Stefan Hermes\\OneDrive - Foam Innovations & Solutions\\Documenten\\Bedrijven\\HTC\\HTC GLOBAL INTERNAL FOLDER\\Articles and LeadMagnets\\PU Science\\2026-11-27 - PU Science Briefing.docx|1074543|1795750017": {
+      "sha": "e78a408b7046145ae6c4c0b5e78f61fd5eceecd679b564e62ced4406d11d8789",
+      "day": "",
+      "chars": 6947
+    },
+    "C:\\Users\\Stefan Hermes\\OneDrive - Foam Innovations & Solutions\\Documenten\\Bedrijven\\HTC\\HTC GLOBAL INTERNAL FOLDER\\Articles and LeadMagnets\\PU Science\\2026-11-20 - PU Science Briefing.docx|2116440|1795138518": {
+      "sha": "e7593e4ebd565fd15f85ae13ff02574858aad205e8dd8b451c89207f7c2a37b1",
+      "day": "",
+      "chars": 8000
+    },
+    "C:\\Users\\Stefan Hermes\\OneDrive - Foam Innovations & Solutions\\Documenten\\Bedrijven\\HTC\\HTC GLOBAL INTERNAL FOLDER\\Articles and LeadMagnets\\PU Science\\PU_Science_Briefing_2026-11-13.docx|1072780|1794811746": {
+      "sha": "d5c49dc0944b25511709ac0d87c9fc82e6399cca6c263b68f6f0ed034e967530",
+      "day": "",
+      "chars": 3643
+    },
+    "C:\\Users\\Stefan Hermes\\OneDrive - Foam Innovations & Solutions\\Documenten\\Bedrijven\\HTC\\HTC GLOBAL INTERNAL FOLDER\\Articles and LeadMagnets\\PU Science\\PU_Science_Briefing_2026-10-23.docx|1102520|1792722235": {
+      "sha": "2e44b59ec0ded610c4a9c70e3c448ed7bc0f012df7225cab29f7b2b6c248cb5b",
+      "day": "",
+      "chars": 9541
     }
   },
   "read": [
@@ -997,6 +1022,20 @@
       "folder": "PU Disruption report",
       "name": "2026-12-02 - Strait of Hormuz PU Supply Chain Special Report.docx",
       "read_on": "2026-12-02"
+    },
+    {
+      "sha": "d4aa319fdfefa5cb648072345c40ee8a2e5716fe8697c635923fcb935beeaa70",
+      "day": "2026-11-30",
+      "folder": "Global Pricing Report with the briefings",
+      "name": "2026-12-03 - Global PU Raw Material Price Monitor.docx",
+      "read_on": "2026-12-03"
+    },
+    {
+      "sha": "ac073efb3705cde50c87f41b38dfcf86926dcb4a7417a2a31e53baec885a3aaf",
+      "day": "2026-11-30",
+      "folder": "Global PU Industry Briefing",
+      "name": "2026-11-30 - Global Polyurethane Industry Briefing.docx",
+      "read_on": "2026-12-03"
     }
   ]
 }

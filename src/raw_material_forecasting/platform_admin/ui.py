@@ -1653,9 +1653,16 @@ def _make_monitor_issue(service: PlatformAdminService, subscription: Subscriptio
         raise ConfigurationError("No market in this product carries a forecast for the months "
                                  "ahead, so there is nothing to put in the report. Nothing was "
                                  "made." + (f" Left out: {left_out}." if left_out else ""))
+    try:
+        covers = price_monitor.coverage(subscription)
+    except (OSError, ValueError):
+        # The route graph is a file. An edition is worth sending without its closing coverage
+        # page; it is not worth losing to a file that would not open.
+        covers = {}
     document = page_reports.monitor_docx(
         entries, heading="Price Monitor", subtitle=price_monitor.subtitle(subscription),
-        edition=f"{edition} edition", customer=company.name, today=now.date())
+        edition=f"{edition} edition", customer=company.name, today=now.date(),
+        coverage=covers)
     if replaces is not None:
         service.repo.update_monitor_issue(replace(replaces, status=price_monitor.REPLACED))
     service.repo.add_monitor_issue(price_monitor.MonitorIssue(

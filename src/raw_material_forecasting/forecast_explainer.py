@@ -40,12 +40,23 @@ import re
 import zipfile
 from datetime import date
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
 
-NAVY = "1F3864"
-GREY = "595959"
-LINE = "D0D5DD"
-SHADE = "F2F4F7"
+# The report house style, from the one module that holds it. Until 4 December 2026 this document
+# carried its own navy (1F3864 against the house 0B2A4A), its own rules and its own shade, and it
+# went out with no logo, no header and no footer at all - the only one of the three documents a
+# customer is sent that did not look like HTC's. Stefan asked for the three to become one report;
+# a reader who still takes this one from the Forecast page gets the same house as the other two.
+from raw_material_forecasting.mi_report import (
+    ASSETS, BLUE, GREY, HTC_LOGO, NAVY, PI3_LOGO, RULE,
+    _CONTENT_TYPES as _HOUSE_CONTENT_TYPES, _core, _footer, _HDR_RELS, _header, _image, _NS, _p,
+    _R, _RELS, _STYLES as _HOUSE_STYLES,
+)
+
+LINE = RULE
+SHADE = "F2F6FA"
+
 
 def _money(currency: str, amount: float) -> str:
     return f"{currency} {amount:,.0f}".strip()
@@ -85,7 +96,7 @@ def _blocks(content, *, today: date | None = None) -> list[tuple]:
     month = content.month
 
     out: list[tuple] = []
-    out.append(("p", "This page explains every number on the forecast, in plain words. Nothing "
+    out.append(("p", "This document explains every number on the forecast, in plain words. Nothing "
                      "here is technical and you do not need a background in statistics to use it."))
 
     out.append(("h1", "What you are looking at"))
@@ -252,43 +263,25 @@ def _table(content) -> str:
             + head + body + "</w:tbl>")
 
 
-_CONTENT_TYPES = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-    '<Default Extension="xml" ContentType="application/xml"/>'
-    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
-    "</Types>")
-
-_RELS = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-    "</Relationships>")
-
+# The one part that is this document's own: what it points at inside the package.
 _DOC_RELS = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    f'<Relationship Id="rIdStyles" Type="{_R}/styles" Target="styles.xml"/>'
+    f'<Relationship Id="rIdHeader" Type="{_R}/header" Target="header1.xml"/>'
+    f'<Relationship Id="rIdFooter" Type="{_R}/footer" Target="footer1.xml"/>'
+    f'<Relationship Id="rIdHtc" Type="{_R}/image" Target="media/htc_global.png"/>'
     "</Relationships>")
 
-_STYLES = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-    '<w:docDefaults><w:rPrDefault><w:rPr>'
-    '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/>'
-    "</w:rPr></w:rPrDefault></w:docDefaults>"
-    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
-    '<w:name w:val="Normal"/></w:style>'
-    "</w:styles>")
 
-
-def explainer_docx(content, *, today: date | None = None) -> bytes:
+def explainer_docx(content, *, today: date | None = None, assets: Path = ASSETS) -> bytes:
     """The banner, explained, as Word bytes. Raises nothing; an empty banner gives a short document."""
     parts = [
+        _p(_image("rIdHtc", 2.6, 2.6, 1, "HTC Global"), after=200),
         _para(content.title, bold=True, size=36, color=NAVY, after=40),
-        _para("How to read your price forecast", size=26, color=GREY, after=320, rule_bottom=True),
+        _para("How to read your price forecast", size=26, color=BLUE, after=60),
+        _para((today or date.today()).strftime("%d %B %Y").lstrip("0"), size=22, color=GREY,
+              after=240, rule_bottom=True),
     ]
     for kind, payload in _blocks(content, today=today):
         if kind == "h1":
@@ -303,20 +296,28 @@ def explainer_docx(content, *, today: date | None = None) -> bytes:
         else:
             parts.append(_para(payload))
 
+    title = f"{content.title} How to read your price forecast"
     document = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {_NS}>'
         "<w:body>" + "".join(parts) +
-        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
-        '<w:pgMar w:top="1100" w:right="1100" w:bottom="1100" w:left="1100" '
-        'w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>'
+        '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/>'
+        '<w:footerReference w:type="default" r:id="rIdFooter"/>'
+        '<w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1418" w:right="1134" w:bottom="1134" w:left="1134" '
+        'w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>'
         "</w:body></w:document>")
 
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
+        archive.writestr("[Content_Types].xml", _HOUSE_CONTENT_TYPES)
         archive.writestr("_rels/.rels", _RELS)
+        archive.writestr("docProps/core.xml", _core(title))
         archive.writestr("word/_rels/document.xml.rels", _DOC_RELS)
-        archive.writestr("word/styles.xml", _STYLES)
+        archive.writestr("word/_rels/header1.xml.rels", _HDR_RELS)
+        archive.writestr("word/styles.xml", _HOUSE_STYLES)
+        archive.writestr("word/header1.xml", _header())
+        archive.writestr("word/footer1.xml", _footer("How to read your price forecast"))
         archive.writestr("word/document.xml", document)
+        archive.writestr("word/media/pi3_logo.png", (assets / PI3_LOGO.name).read_bytes())
+        archive.writestr("word/media/htc_global.png", (assets / HTC_LOGO.name).read_bytes())
     return buffer.getvalue()

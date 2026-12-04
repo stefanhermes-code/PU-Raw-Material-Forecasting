@@ -83,6 +83,12 @@ def _h2(text: str) -> str:
               keep_lines=True)
 
 
+def _h3(text: str) -> str:
+    """A heading one rank below _h2. Used where these sections sit inside a larger report."""
+    return _p(_run(text, size=BODY, bold=True, color=NAVY), before=200, after=80, keep_next=True,
+              keep_lines=True)
+
+
 def _image(rel_id: str, cm_wide: float, cm_high: float, pic_id: int, name: str) -> str:
     cx, cy = int(cm_wide * EMU_PER_CM), int(cm_high * EMU_PER_CM)
     return (
@@ -156,22 +162,28 @@ def _status(value: str) -> str:
     return text[:1].upper() + text[1:].lower() if text.isupper() else text
 
 
-def _content(plants, pipeline, developments, horizons, chemical: str, geography: str,
-             today: date, width: int, condition=None) -> str:
-    name = display_chemical(chemical)
+def sections(plants, pipeline, developments, horizons, chemical: str, geography: str,
+             today: date, width: int, condition=None, *, rank: int = 1) -> str:
+    """This market's intelligence with no title block: the part that reads the same anywhere.
+
+    Split out of `_content` on 4 December 2026 so the Price Monitor can carry a market's
+    intelligence under that market's own name, beside its forecast, rather than a customer being
+    sent the forecast in one document and the intelligence in another. One body of wording, so the
+    Monitor cannot come to say something the Market Intelligence page does not.
+
+    `rank` is how deep these headings sit. At 1 they are the document's own sections, which is the
+    Market Intelligence report. At 2 they sit under a market's name inside the Monitor, where the
+    document's own sections are the markets.
+    """
+    head = _h1 if rank == 1 else _h2
+    sub = _h2 if rank == 1 else _h3
     place = mi._PLACE.get(str(geography or "China").strip(), "Country")
-    parts = [
-        _p(_image("rIdHtc", 2.6, 2.6, 1, "HTC Global"), after=200),
-        _p(_run(f"{name} · {geography}", size=TITLE, bold=True, color=NAVY), after=40),
-        _p(_run("Market Intelligence Report", size=H1, color=BLUE), after=60),
-        _p(_run(today.strftime("%d %B %Y").lstrip("0"), size=BODY, color=GREY), after=240,
-           rule_bottom=RULE),
-    ]
+    parts: list[str] = []
 
     if condition is not None:
         # Above everything it explains, as on the screen. A reader told a price moved and never
         # told the ships had stopped has been given half the report.
-        parts.append(_h1("Supply Chain Condition"))
+        parts.append(head("Supply Chain Condition"))
         parts.append(_p(_run(condition.state.upper() + " · ", bold=True, color=NAVY)
                         + _run(f"{condition.event} · {mi.format_day(condition.reported)}",
                                color=NAVY), after=40))
@@ -183,7 +195,7 @@ def _content(plants, pipeline, developments, horizons, chemical: str, geography:
                                 [[e.group, e.level, e.mechanism] for e in mine],
                                 [int(width * .30), int(width * .16), int(width * .54)]))
 
-    parts.append(_h1("Summary"))
+    parts.append(head("Summary"))
     for horizon in horizons:
         # The same words the screen puts beside the label: how many signals, how recent. A report
         # that states its conclusion without its age is the fault this page was fixed for.
@@ -199,7 +211,7 @@ def _content(plants, pipeline, developments, horizons, chemical: str, geography:
             parts.append(_p(_run(horizon.body), after=120))
 
     if plants:
-        parts.append(_h1("Current Market Situation"))
+        parts.append(head("Current Market Situation"))
         parts.append(_figures_table(mi.headline_figures(plants, pipeline, geography), width))
         shares = mi.owner_shares(plants)
         total = sum(p.kt for p in plants)
@@ -208,12 +220,12 @@ def _content(plants, pipeline, developments, horizons, chemical: str, geography:
         ranked = sum(kt for _o, kt, _s, _n in shares)
         if total > ranked:
             rows.append(["Other producers", f"{total - ranked:,}", f"{(total - ranked) / total * 100:.1f}%"])
-        parts.append(_h2("Capacity by owner"))
+        parts.append(sub("Capacity by owner"))
         parts.append(_table(["Owner", "kt/yr", "Share"], rows,
                             [int(width * .6), int(width * .2), int(width * .2)], numeric={1, 2},
                             total_row=["Total", f"{total:,}", "100%"]))
 
-        parts.append(_h1("Nameplate Capacity"))
+        parts.append(head("Nameplate Capacity"))
         noted = any(p.note for p in plants)
         widths = ([int(width * .38), int(width * .18), int(width * .12), int(width * .32)] if noted
                   else [int(width * .56), int(width * .26), int(width * .18)])
@@ -221,7 +233,7 @@ def _content(plants, pipeline, developments, horizons, chemical: str, geography:
         parts.append(_table(["Plant", place, "kt/yr"] + (["Note"] if noted else []), rows, widths,
                             numeric={2}, total_row=["Total", "", f"{total:,}"] + ([""] if noted else [])))
 
-    parts.append(_h1("New Capacity"))
+    parts.append(head("New Capacity"))
     if pipeline:
         rows = [[item.owner, ", ".join(x for x in (item.site, item.province) if x), f"{item.kt:,}",
                  item.due.strftime("%B %Y") if item.due else "Not stated", _status(item.status)]
@@ -236,8 +248,8 @@ def _content(plants, pipeline, developments, horizons, chemical: str, geography:
     else:
         parts.append(_p(_run(f"No new {mi._region(geography)} capacity is recorded as under way.")))
 
-    parts.append(_h1("Market Signals"))
-    parts.append(_h2("Signal Details"))
+    parts.append(head("Market Signals"))
+    parts.append(sub("Signal Details"))
     if developments:
         rows = []
         for item in developments:
@@ -260,6 +272,20 @@ def _content(plants, pipeline, developments, horizons, chemical: str, geography:
                          "this report. What a producer does in one region sets what buyers in every "
                          "other one are quoted next.", size=SMALL, italic=True, color=GREY), before=120))
     return "".join(parts)
+
+
+def _content(plants, pipeline, developments, horizons, chemical: str, geography: str,
+             today: date, width: int, condition=None) -> str:
+    """The Market Intelligence report for one market: its own title block, then the sections."""
+    name = display_chemical(chemical)
+    return "".join([
+        _p(_image("rIdHtc", 2.6, 2.6, 1, "HTC Global"), after=200),
+        _p(_run(f"{name} · {geography}", size=TITLE, bold=True, color=NAVY), after=40),
+        _p(_run("Market Intelligence Report", size=H1, color=BLUE), after=60),
+        _p(_run(today.strftime("%d %B %Y").lstrip("0"), size=BODY, color=GREY), after=240,
+           rule_bottom=RULE),
+    ]) + sections(plants, pipeline, developments, horizons, chemical, geography, today, width,
+                  condition)
 
 
 _NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -344,6 +370,35 @@ def _core(title: str) -> str:
             "</cp:coreProperties>")
 
 
+def payload_for(plants, pipeline, signals=None, today: date | None = None, *,
+                chemical: str = mi.DEFAULT_MARKET[0], geography: str = mi.DEFAULT_MARKET[1],
+                directory: Path = mi.DATA_DIR, graph=None) -> dict[str, object]:
+    """One market's intelligence as the sections need it: the roster, the pipeline and the reading.
+
+    The three lines that turn stored facts into what a reader is shown - the dated developments,
+    the supply chain condition and the Impact lines - were written inside
+    `market_intelligence_docx` and nowhere else. The Price Monitor needs the same three for every
+    market it carries, so they are here, in one place, rather than copied into the caller that
+    builds an edition.
+
+    Returns a payload `page_reports` renders directly. Empty of everything when a market holds no
+    intelligence at all, which is what makes the Monitor leave the section out.
+    """
+    today = today or date.today()
+    developments = mi.load_developments(directory, signals=signals, chemical=chemical,
+                                        geography=geography, graph=graph)
+    condition = mi.latest_condition(directory)
+    return {
+        "chemical": chemical, "geography": geography,
+        "plants": tuple(plants or ()), "pipeline": tuple(pipeline or ()),
+        "developments": tuple(developments or ()),
+        # The same lines as the screen: `current` leaves out a line standing on old evidence.
+        "horizons": tuple(mi.current(mi.impact(plants, pipeline, developments, today, geography,
+                                               chemical, graph, condition)) or ()),
+        "condition": condition,
+    }
+
+
 def report_file_name(chemical: str, geography: str, today: date | None = None) -> str:
     today = today or date.today()
     name = display_chemical(chemical).replace(" ", "_")
@@ -355,16 +410,12 @@ def market_intelligence_docx(plants, pipeline, signals=None, today: date | None 
                              directory: Path = mi.DATA_DIR, graph=None, assets: Path = ASSETS) -> bytes:
     """Word bytes for one market's intelligence report. The same content as `mi.page_blocks`."""
     today = today or date.today()
-    developments = mi.load_developments(directory, signals=signals, chemical=chemical,
-                                        geography=geography, graph=graph)
-    condition = mi.latest_condition(directory)
-    # The same lines as the screen: `current` leaves out a line standing on old evidence.
-    horizons = mi.current(mi.impact(plants, pipeline, developments, today, geography, chemical,
-                                    graph, condition))
+    held = payload_for(plants, pipeline, signals, today, chemical=chemical, geography=geography,
+                       directory=directory, graph=graph)
     width = _content_width()
     title = f"{display_chemical(chemical)} · {geography} Market Intelligence"
-    body = _content(plants, pipeline, developments, horizons, chemical, geography, today, width,
-                    condition=condition)
+    body = _content(held["plants"], held["pipeline"], held["developments"], held["horizons"],
+                    chemical, geography, today, width, condition=held["condition"])
     document = (
         f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {_NS}><w:body>{body}'
         '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/>'

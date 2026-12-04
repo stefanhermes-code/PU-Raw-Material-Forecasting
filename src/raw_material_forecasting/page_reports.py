@@ -15,11 +15,13 @@ from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 
+from raw_material_forecasting import how_to_read
 from raw_material_forecasting.mi_report import (
-    ASSETS, BLUE, BODY, GREY, H1, HTC_LOGO, NAVY, PI3_LOGO, RULE, SMALL, TITLE, _NS, _content_width,
-    _core, _CONTENT_TYPES, _figures_table, _footer, _h1, _header, _HDR_RELS, _image, _p, _R, _RELS,
-    _run, _STYLES, _table,
+    ASSETS, BLUE, BODY, GREY, H1, H2, HTC_LOGO, NAVY, PI3_LOGO, RULE, SMALL, TITLE, _NS,
+    _content_width, _core, _CONTENT_TYPES, _figures_table, _footer, _h1, _h2, _header, _HDR_RELS,
+    _image, _p, _R, _RELS, _run, _STYLES, _table,
 )
+from raw_material_forecasting import mi_report
 from raw_material_forecasting.page_chart import price_chart_png
 
 # Six months of history on the graph (Stefan, 23 September 2026).
@@ -323,8 +325,135 @@ def forecast_docx(history, forecast, *, market: dict, currency: str, today_price
     return _package("".join(parts), title, png, assets)
 
 
+def _how_to_read_section(*, has_intelligence: bool) -> list[str]:
+    """"How to read this report", in the report's own house style.
+
+    The wording is `how_to_read.blocks`. The standalone explainer the Forecast page hands out is
+    set in plain Calibri with no logo, no header and no footer, because it was written before
+    there was a house style to set it in; carried into the Monitor it would be the one section of
+    a branded report that does not look like the rest of it.
+    """
+    parts = [_p(_run("How to read this report", size=TITLE, bold=True, color=NAVY), after=40,
+                page_break=True, keep_next=True),
+             _p(_run("Read this once. It applies to every market in the edition.", size=BODY,
+                     color=BLUE), after=240, rule_bottom=RULE)]
+    for kind, text in how_to_read.blocks(has_intelligence=has_intelligence):
+        if kind == "h1":
+            parts.append(_h1(text))
+        elif kind == "h2":
+            parts.append(_h2(text))
+        elif kind == "lead":
+            parts.append(_p(_run(text, size=H2, bold=True, color=NAVY), before=80, after=160))
+        elif kind == "note":
+            parts.append(_p(_run(text, size=SMALL, italic=True, color=GREY), before=320,
+                            after=160))
+        else:
+            parts.append(_p(_run(text)))
+    return parts
+
+
+def _intelligence_section(payload: dict, width: int, today: date) -> list[str]:
+    """One market's intelligence, under its forecast, from the Market Intelligence page's own body.
+
+    `payload` is what that page holds for the market: `plants`, `pipeline`, `developments`,
+    `horizons`, `condition`, and the `chemical` and `geography` they were read for. An empty
+    payload returns nothing rather than a heading over "nothing recorded yet".
+    """
+    if not payload:
+        return []
+    if not any(payload.get(key) for key in ("plants", "pipeline", "developments", "horizons",
+                                            "condition")):
+        return []
+    return [
+        _h1("Market Intelligence"),
+        mi_report.sections(payload.get("plants") or (), payload.get("pipeline") or (),
+                           payload.get("developments") or (), payload.get("horizons") or (),
+                           str(payload.get("chemical") or ""), str(payload.get("geography") or ""),
+                           today, width, payload.get("condition"), rank=2),
+    ]
+
+
+def _coverage_section(coverage: dict, in_this_edition: set[str], width: int) -> list[str]:
+    """"What this report covers": the group that was bought, and every chemical inside it.
+
+    Stefan, 4 December 2026: *"I need to have a list of chemicals covered in each group."* A
+    customer reading an edition of eight markets cannot tell whether eight is what they bought.
+    So the group's own materials and their feedstocks are listed, and each one says where it
+    stands. A chemical the customer is entitled to and we do not yet forecast is said plainly
+    rather than left out: it is a fact about the product, and hiding it is how a sample report
+    becomes a complaint.
+
+    Three answers where the edition's builder said which chemicals it reads a price for, two where
+    it did not. "Forecast in this edition" is a market with its own pages above. "Priced, not yet
+    forecast" is a market we read a published price for that has not earned a forecast. "Tracked in
+    the chain" is a step we follow for its effect on cost and nobody quotes - a gas, a captive
+    intermediate - and calling that one the same thing as TDI is what made the first draft of this
+    page read as padding: thirty-five rows saying "in scope", three of them gases.
+
+    The split is NOT taken from the route graph, which marks every one of the thirty-five
+    `price_tracked`. It comes from `coverage["priced"]`, which the builder fills from the store.
+    """
+    if not coverage:
+        return []
+    name = str(coverage.get("name") or "")
+    priced = coverage.get("priced")
+    known = priced is not None
+    priced = set(priced or ())
+    parts = [_p(_run("What this report covers", size=TITLE, bold=True, color=NAVY), after=40,
+                page_break=True, keep_next=True)]
+    line = " · ".join(part for part in (name, str(coverage.get("regions") or "")) if part)
+    if line:
+        parts.append(_p(_run(line, size=BODY, bold=True, color=BLUE), after=240, rule_bottom=RULE))
+    if coverage.get("said"):
+        parts.append(_p(_run(str(coverage["said"]))))
+
+    def stands(one: str, *, a_material: bool) -> str:
+        if one in in_this_edition:
+            return "Forecast in this edition"
+        if not known:
+            return "In scope"
+        if one in priced:
+            return "Priced, not yet forecast"
+        return "In scope" if a_material else "Tracked in the chain"
+
+    def rows(names, *, a_material: bool) -> list[list[str]]:
+        return [[one, stands(one, a_material=a_material)] for one in names]
+
+    materials = tuple(coverage.get("materials") or ())
+    # The markets first, then the chain behind them: a reader looks for what they are buying
+    # before what moves it. Alphabetical inside each run, and untouched where nobody said which.
+    feeds = sorted(coverage.get("feedstocks") or (),
+                   key=lambda one: (one not in in_this_edition and one not in priced, one))
+    if not materials:
+        parts.append(_p(_run("This subscription covers the complete tracked catalogue: both foam "
+                             "groups and every other material and feedstock we price. The markets "
+                             "in this edition are the ones that carry a forecast today.")))
+        return parts
+    parts.append(_h1("The raw materials"))
+    parts.append(_table(["Material", "Where it stands"], rows(materials, a_material=True),
+                        [int(width * .62), int(width * .38)]))
+    if feeds:
+        parts.append(_h1("Their feedstocks"))
+        parts.append(_p(_run("Every chemical upstream of the raw materials above, to the top of "
+                             "the chain. These are what move the price of what you buy. The ones "
+                             "that are markets in their own right come first.")))
+        parts.append(_table(["Feedstock", "Where it stands"], rows(feeds, a_material=False),
+                            [int(width * .62), int(width * .38)]))
+    parts.append(_p(_run(("\"Priced, not yet forecast\" is a market we read a published price for "
+                          "that does not yet hold enough history to be forecast; it joins the "
+                          "edition as soon as it does. \"Tracked in the chain\" is a step we "
+                          "follow for its effect on cost and nobody quotes a price for - a gas, or "
+                          "an intermediate a plant makes and consumes itself. "
+                          if known else "")
+                         + "Everything listed here belongs to this subscription. A market joins "
+                           "the edition as soon as it holds enough price history to be forecast.",
+                         size=SMALL, italic=True, color=GREY), before=160, after=160))
+    return parts
+
+
 def monitor_docx(entries, *, heading: str, subtitle: str, edition: str, customer: str = "",
-                 today: date | None = None, assets: Path = ASSETS) -> bytes:
+                 today: date | None = None, assets: Path = ASSETS,
+                 coverage: dict | None = None) -> bytes:
     """The Price Monitor: the Forecast page's report for every market in `entries`, in one document.
 
     CR-2026-11-26-01, fourth piece. Each entry is what `forecast_docx` takes for one market -
@@ -334,6 +463,15 @@ def monitor_docx(entries, *, heading: str, subtitle: str, edition: str, customer
     What is added is the front: whose edition this is, and one table naming every market inside
     with today's price and the forecast figures its own page carries. No figure is in that table
     that is not on the market's page.
+
+    Since 4 December 2026 it is also the other two reports a customer used to be sent separately.
+    Stefan, after the KPX Chemicals meeting: *"Right now there are 3 reports A) How to read the
+    forecast B) Market Intelligence C) Forecast report. If I combine the contents then we are close
+    to a very complete report."* So "How to read this report" stands at the front, written once for
+    the whole edition (`how_to_read`), each market's intelligence follows that market's forecast
+    under the market's own name, and `coverage` closes the edition with every chemical the
+    subscription covers. Each of the three is still its own button on its own page; this is the one
+    document that goes to a customer.
     """
     today = today or date.today()
     width = _content_width()
@@ -343,6 +481,8 @@ def monitor_docx(entries, *, heading: str, subtitle: str, edition: str, customer
     sections: list[str] = []
     charts: dict[str, bytes] = {}
     overview: list[list[str]] = []
+    told: list[str] = []
+    in_this_edition: set[str] = set()
     for number, entry in enumerate(entries, 1):
         name = f"Chart{number}"
         body, png, said = _forecast_body(
@@ -358,18 +498,40 @@ def monitor_docx(entries, *, heading: str, subtitle: str, edition: str, customer
         sections.append(_p(_run(line, size=TITLE, bold=True, color=NAVY), after=160,
                            page_break=True, keep_next=True))
         sections.extend(body)
+        knowledge = _intelligence_section(entry.get("intelligence") or {}, width, today)
+        sections.extend(knowledge)
+        if knowledge:
+            told.append(line)
         overview.append([line, entry.get("today_price", "") or "-",
                          " · ".join(f"{label} {value:,.0f}" for label, value in said) or "-"])
+        # Which chemical this market is, so the coverage table can say which of the subscription's
+        # chemicals the edition actually reached. The selector's own label, with the first field as
+        # the fallback: `market` is built chemical-first everywhere it is built.
+        chemical = entry["market"].get("Chemical") or next(iter(entry["market"].values()), "")
+        in_this_edition.add(str(chemical).strip())
     parts.append(_h1("In this edition"))
     if overview:
         parts.append(_table(["Market", "Today", "Forecast"], overview,
                             [int(width * .40), int(width * .20), int(width * .40)]))
+        knows = (f" {len(told)} of them also carry what is known about supply: the state of the "
+                 "supply chain, who makes the material, the new capacity being built and the "
+                 "dated signals we have collected." if told else "")
         parts.append(_p(_run(f"{len(overview)} markets. Each has its own page: the price over the "
-                             "last six months, the last three months in figures, and the forecast.",
-                             size=SMALL, italic=True, color=GREY), after=160))
+                             "last six months, the last three months in figures, and the forecast."
+                             + knows, size=SMALL, italic=True, color=GREY), after=160))
     else:
         parts.append(_p(_run("No market in this subscription carries a forecast today.")))
+    parts.extend(_how_to_read_section(has_intelligence=bool(told)))
     # Short, because the footer carries it on every page beside the page number, and the long one
     # ran into "Page 4 of 95" with nothing between them.
     title = f"Price Monitor, {edition}"
-    return _package("".join(parts + sections), title, None, assets, charts=charts)
+    # Which of the subscription's chemicals we read a published price for. It rides on the entries
+    # because the gatherer that builds them is the only thing here that has the store open; an
+    # edition built without it says "in scope" rather than guessing.
+    said = [entry.get("priced_chemicals") for entry in entries
+            if entry.get("priced_chemicals") is not None]
+    covers = dict(coverage or {})
+    if covers and said:
+        covers["priced"] = {str(one).strip() for names in said for one in names}
+    closing = _coverage_section(covers, in_this_edition, width)
+    return _package("".join(parts + sections + closing), title, None, assets, charts=charts)
