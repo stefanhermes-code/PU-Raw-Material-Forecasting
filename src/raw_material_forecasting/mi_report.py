@@ -57,8 +57,17 @@ def _run(text: str, *, size: int = BODY, bold: bool = False, italic: bool = Fals
 
 def _p(runs: str, *, before: int = 0, after: int = 120, align: str | None = None,
        rule_bottom: str | None = None, keep_next: bool = False, page_break: bool = False,
-       keep_lines: bool = False) -> str:
+       keep_lines: bool = False, style: str | None = None) -> str:
+    """One paragraph. `style` names a Word style, which is the only thing a contents field sees.
+
+    Everything about how a paragraph LOOKS is still set directly, here, as it always was. A style
+    is added on top of that and changes nothing, because direct formatting wins over a style; what
+    it buys is `w:outlineLvl`, which is what a TOC field walks the document for and what fills
+    Word's navigation pane. A heading with no style is invisible to both.
+    """
     props = []
+    if style:
+        props.append(f'<w:pStyle w:val="{style}"/>')
     if page_break:
         props.append("<w:pageBreakBefore/>")
     if keep_next:
@@ -73,20 +82,44 @@ def _p(runs: str, *, before: int = 0, after: int = 120, align: str | None = None
     return f'<w:p><w:pPr>{"".join(props)}</w:pPr>{runs}</w:p>'
 
 
-def _h1(text: str, *, page_break: bool = False) -> str:
+def _h1(text: str, *, page_break: bool = False, listed: bool = True) -> str:
+    """The document's own sections. `listed` is False for a heading a contents table must not
+    carry - "Contents" itself, which listing itself is how a report looks machine-made."""
     return _p(_run(text, size=H1, bold=True, color=NAVY), before=360, after=160, rule_bottom=BLUE,
-              keep_next=True, keep_lines=True, page_break=page_break)
+              keep_next=True, keep_lines=True, page_break=page_break,
+              style="Heading1" if listed else None)
 
 
-def _h2(text: str) -> str:
+def _h2(text: str, *, listed: bool = True) -> str:
     return _p(_run(text, size=H2, bold=True, color=NAVY), before=240, after=100, keep_next=True,
-              keep_lines=True)
+              keep_lines=True, style="Heading2" if listed else None)
 
 
 def _h3(text: str) -> str:
-    """A heading one rank below _h2. Used where these sections sit inside a larger report."""
+    """A heading one rank below _h2. Used where these sections sit inside a larger report.
+
+    Carries no style, so it stays out of a contents table: three levels of contents on a report
+    this size is a second table of contents, not a guide to one.
+    """
     return _p(_run(text, size=BODY, bold=True, color=NAVY), before=200, after=80, keep_next=True,
               keep_lines=True)
+
+
+def contents(width: int) -> str:
+    """A contents table over the document's own sections, with page numbers Word fills in.
+
+    A TOC is a FIELD: the page numbers are not in the file, they are computed when the document
+    opens, because where a section falls depends on the reader's own fonts and printer. `_SETTINGS`
+    carries `updateFields`, so that happens by itself and nobody has to right-click anything.
+    """
+    props = (f'<w:rPr><w:rFonts w:ascii="{FONT}" w:hAnsi="{FONT}"/><w:sz w:val="{BODY}"/></w:rPr>')
+    return ('<w:p><w:pPr><w:spacing w:after="120"/></w:pPr>'
+            f'<w:r>{props}<w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>'
+            f'<w:r>{props}<w:instrText xml:space="preserve"> TOC \\o "1-2" \\h \\z \\u </w:instrText></w:r>'
+            f'<w:r>{props}<w:fldChar w:fldCharType="separate"/></w:r>'
+            f'<w:r>{props}<w:t xml:space="preserve">Open this report in Word to fill in the page '
+            'numbers.</w:t></w:r>'
+            f'<w:r>{props}<w:fldChar w:fldCharType="end"/></w:r></w:p>')
 
 
 def _image(rel_id: str, cm_wide: float, cm_high: float, pic_id: int, name: str) -> str:
@@ -327,6 +360,7 @@ _CONTENT_TYPES = (
     '<Default Extension="png" ContentType="image/png"/>'
     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
     '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+    '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
     '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
     '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>'
     '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
@@ -342,6 +376,7 @@ _DOC_RELS = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
     f'<Relationship Id="rIdStyles" Type="{_R}/styles" Target="styles.xml"/>'
+    f'<Relationship Id="rIdSettings" Type="{_R}/settings" Target="settings.xml"/>'
     f'<Relationship Id="rIdHeader" Type="{_R}/header" Target="header1.xml"/>'
     f'<Relationship Id="rIdFooter" Type="{_R}/footer" Target="footer1.xml"/>'
     f'<Relationship Id="rIdHtc" Type="{_R}/image" Target="media/htc_global.png"/>'
@@ -351,6 +386,26 @@ _HDR_RELS = (
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
     f'<Relationship Id="rIdPi3" Type="{_R}/image" Target="media/pi3_logo.png"/>'
     "</Relationships>")
+def _heading_style(style_id: str, name: str, level: int, size: int) -> str:
+    """A Word heading style. It carries the outline level, which is what a contents field reads.
+
+    The formatting here is only a fallback: every heading this report writes also formats itself
+    directly, and direct formatting wins. What must be right is `outlineLvl`.
+    """
+    return (f'<w:style w:type="paragraph" w:styleId="{style_id}"><w:name w:val="{name}"/>'
+            '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>'
+            f'<w:pPr><w:keepNext/><w:outlineLvl w:val="{level}"/></w:pPr>'
+            f'<w:rPr><w:b/><w:color w:val="{NAVY}"/><w:sz w:val="{size}"/></w:rPr></w:style>')
+
+
+def _toc_style(style_id: str, name: str, indent: int) -> str:
+    """One level of the contents table: the heading on the left, a dotted leader, the page right."""
+    return (f'<w:style w:type="paragraph" w:styleId="{style_id}"><w:name w:val="{name}"/>'
+            '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
+            f'<w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="{_content_width()}"/></w:tabs>'
+            f'<w:spacing w:after="60"/><w:ind w:left="{indent}"/></w:pPr></w:style>')
+
+
 _STYLES = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -359,7 +414,21 @@ _STYLES = (
     '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>'
     '</w:docDefaults>'
     '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
-    "</w:styles>")
+    + _heading_style("Heading1", "heading 1", 0, H1)
+    + _heading_style("Heading2", "heading 2", 1, H2)
+    + _toc_style("TOC1", "toc 1", 0)
+    + _toc_style("TOC2", "toc 2", 283)
+    + '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/>'
+      f'<w:rPr><w:color w:val="{BLUE}"/></w:rPr></w:style>'
+    + "</w:styles>")
+
+# Word recomputes every field when the document opens, so a contents table arrives with its page
+# numbers already in it. Without this the reader is shown "Open this report in Word to fill in the
+# page numbers" until they right-click the table, which nobody does.
+_SETTINGS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:updateFields w:val="true"/></w:settings>')
 
 
 def _core(title: str) -> str:

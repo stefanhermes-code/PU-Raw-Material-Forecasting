@@ -209,6 +209,8 @@ from raw_material_forecasting.market_basis import (
     BASIS_LABEL, INCOTERM_LABEL, display_basis, geography_phrase)
 from raw_material_forecasting.series_curation import basis_for, is_drawn, market_key, terms_named
 from raw_material_forecasting import mi_report
+from raw_material_forecasting import customer_reports
+from raw_material_forecasting import price_monitor
 from raw_material_forecasting.chemical_routes import load_graph as load_chemical_route_graph
 from raw_material_forecasting.correlation_view import (
     FULL_CHAIN,
@@ -223,7 +225,7 @@ from raw_material_forecasting.correlation_view import (
 from raw_material_forecasting.fx import DEFAULT_DISPLAY_CURRENCY, DISPLAY_CURRENCIES, FxTable, convert_snapshot
 from raw_material_forecasting.source_status import classify_source, next_check_text, price_matrix, price_matrix_table, summarize as summarize_sources, window_by_source
 from raw_material_forecasting.platform_admin.access import allowed_application_pages, entitled_chemicals as chemicals_within_entitlement, filter_entitled_values, identity_allowed
-from raw_material_forecasting.platform_admin.models import RuntimeAccess
+from raw_material_forecasting.platform_admin.models import ALL_OF_THE_COMPANYS, RuntimeAccess
 from raw_material_forecasting.platform_admin.service import PlatformAdminError
 from raw_material_forecasting.platform_admin.ui import build_service as build_platform_admin_service, render_platform_admin
 from raw_material_forecasting.platform_admin.auth import PLATFORM_ADMIN_EMAIL, login_enabled, normalise_email
@@ -334,7 +336,8 @@ HTC_LOGO = Path("assets/htc_global.png")
 PU_OBSERVATORY_LOGO = Path("assets/pu_observatory.png")
 HORIZON_TITLES = {4: "4 Week Forecast", 8: "8 Week Forecast", 12: "12 Week Forecast"}
 FORECAST_SCREEN_NAME = "PU Market Forecast"
-APPLICATION_PAGES = ["Current Market", "Historic Pricing", "Market Intelligence", "Forecast"]
+APPLICATION_PAGES = ["Current Market", "Historic Pricing", "Market Intelligence", "Forecast",
+                     "Reports"]
 HTC_LOGIN_MODE = os.environ.get("HTC_LOGIN_MODE", "development").strip().lower()
 PLATFORM_ACCESS_MODE = os.environ.get("HTC_PLATFORM_ACCESS_MODE", "open").strip().lower()
 # Where a signed-in customer's address is kept between reruns. Streamlit runs this script again on
@@ -7588,7 +7591,50 @@ def _markets_held_for_platform_admin() -> list[tuple[str, str, bool]] | None:
                   for chemical, geography in held if chemical and geography)
 
 
-def _price_monitor_markets(scope, tell=None) -> list[dict] | None:
+def _markets_a_scope_opens(scope, identities, observations, drawable):
+    """Every forecast market a scope opens: (chemical, geography, incoterm, identity keys).
+
+    The Forecast page's own three selectors, walked over everything an entitlement opens. This is
+    the ONE place a customer's reach over markets is worked out, and both callers go through it:
+    the edition builder below, which then asks the engine for each market's forecast, and the
+    Reports page, which only needs the names to put in its selectors. A market the Forecast page
+    would show nothing for is not here, because `forecast_identity_keys` answers for neither.
+    """
+    found: list[tuple[str, str, str, tuple[str, ...]]] = []
+    chemicals = chemicals_within_entitlement(customer_catalogue.chemicals_offered(drawable),
+                                             scope.chemicals)
+    for chemical in _alphabetical(chemicals, display_chemical):
+        geographies = filter_entitled_values(geographies_with_a_market(drawable, chemical),
+                                             scope.geographies)
+        for origin in _alphabetical(geographies, _display_market_dimension):
+            for incoterm in filter_entitled_values(terms_with_a_market(drawable, chemical, origin),
+                                                   scope.incoterms):
+                keys = forecast_identity_keys(identities, observations, chemical, origin, incoterm)
+                if keys:
+                    found.append((chemical, origin, incoterm, keys))
+    return found
+
+
+def _forecast_markets_within(scope) -> list[tuple[str, str, str]] | None:
+    """The markets a customer may ask a report for, without asking the engine for one forecast.
+
+    What the Reports page fills its selectors from. Asking the engine here would cost what an
+    edition costs - eleven minutes for forty-six markets - to draw two dropdowns, so this stops at
+    the names. None when the market data cannot be read at all.
+    """
+    snapshot = _load_step6_snapshot(readings="index")
+    if snapshot is None:
+        return None
+    identities = [dict(row) for row in snapshot.identities
+                  if is_published_market(row) and identity_allowed(row, scope)]
+    drawable = customer_catalogue.offered(identities, snapshot.observations,
+                                          customer_catalogue.FORECAST,
+                                          forecast_from_year=FORECAST_FROM_YEAR)
+    return [(chemical, origin, incoterm) for chemical, origin, incoterm, _keys
+            in _markets_a_scope_opens(scope, identities, list(snapshot.observations), drawable)]
+
+
+def _price_monitor_markets(scope, tell=None, only=None) -> list[dict] | None:
     """Every forecast market a product opens, as what the Forecast page's report is made from.
 
     The Price Monitor is "the forecast report as per the button on the forecast page" (Stefan,
@@ -7603,6 +7649,12 @@ def _price_monitor_markets(scope, tell=None) -> list[dict] | None:
 
     `tell(done, of, name)` is called before each market, because each one asks the engine for a
     forecast and forty-six of them took eleven minutes the first time this ran.
+
+    `only` keeps just the (chemical, geography, incoterm) markets named in it, for the Reports page
+    where a customer asks for some of what they hold rather than all of it. It is a filter over
+    what `scope` already allowed and never a way past it: a market outside the scope was not in the
+    list for `only` to keep. The closing coverage page still describes the whole subscription,
+    because that is what it is a statement about.
     """
     snapshot = _load_step6_snapshot(readings="index")
     if snapshot is None:
@@ -7631,8 +7683,6 @@ def _price_monitor_markets(scope, tell=None) -> list[dict] | None:
     except (OSError, ValueError):
         routes = None
     same_release = _engine_is_this_release()
-    chemicals = chemicals_within_entitlement(customer_catalogue.chemicals_offered(drawable),
-                                             scope.chemicals)
     # Which of the subscription's chemicals we read a published price for today, under the names a
     # reader sees. The edition's closing coverage page uses it to tell a chemical that is waiting
     # for a forecast from one that is only a step in the chain; neither the route graph nor the
@@ -7641,16 +7691,13 @@ def _price_monitor_markets(scope, tell=None) -> list[dict] | None:
         _display_market_dimension(one) for one in
         chemicals_within_entitlement(customer_catalogue.chemicals_offered(priced_now),
                                      scope.chemicals))
-    wanted: list[tuple[str, str, str, tuple[str, ...]]] = []
-    for chemical in _alphabetical(chemicals, display_chemical):
-        geographies = filter_entitled_values(geographies_with_a_market(drawable, chemical),
-                                             scope.geographies)
-        for origin in _alphabetical(geographies, _display_market_dimension):
-            for incoterm in filter_entitled_values(terms_with_a_market(drawable, chemical, origin),
-                                                   scope.incoterms):
-                keys = forecast_identity_keys(identities, observations, chemical, origin, incoterm)
-                if keys:
-                    wanted.append((chemical, origin, incoterm, keys))
+    wanted = _markets_a_scope_opens(scope, identities, observations, drawable)
+    if only is not None:
+        # A choice made on the Reports page, which can only ever narrow what the entitlement just
+        # returned: a market a customer does not hold was never in `wanted` for their choice to
+        # keep. So the filter needs no authority of its own, and has none.
+        keep = {(str(chemical), str(origin), str(incoterm)) for chemical, origin, incoterm in only}
+        wanted = [one for one in wanted if one[:3] in keep]
     entries: list[dict] = []
     for number, (chemical, origin, incoterm, keys) in enumerate(wanted, 1):
         market = {"Chemical": _display_market_dimension(chemical), "Geography": origin,
@@ -7712,6 +7759,234 @@ def _monitor_intelligence(chemical: str, geography: str, feed, routes, scope) ->
     except (OSError, ValueError):
         # An edition is worth sending without one market's roster. It is not worth losing.
         return {}
+
+
+# -------------------------------------------------------------- the reports a customer builds
+# What the Reports page remembers between the build and the download. Streamlit runs the script
+# again on every click, so a document computed inside `st.download_button(data=...)` would be
+# built again - eleven minutes, for a large edition - every time the reader touched anything on
+# the page. It is built once, on the button, and kept here until they ask for another.
+REPORT_READY = "customer_report_ready"
+
+
+def _customer_subscriptions(runtime_access: RuntimeAccess | None) -> tuple:
+    """The products this customer holds. Empty where nobody is signed in to hold any.
+
+    `RuntimeAccess` carries the merged scope and not the subscriptions it was merged from, because
+    nothing before this page needed to know which products a scope came out of. The standard
+    editions do: one per group held. It is one company's rows, so it is a small read.
+    """
+    if runtime_access is None:
+        return ()
+    try:
+        return tuple(build_platform_admin_service().repo.list_subscriptions(
+            runtime_access.company.company_id))
+    except Exception:  # noqa: BLE001 - the store refusing must not take the page down
+        logging.getLogger(__name__).exception(
+            "the subscriptions behind the Reports page could not be read (%s)",
+            getattr(runtime_access.company, "company_id", ""))
+        return ()
+
+
+def _build_a_customer_report(scope, *, subtitle: str, edition: str, customer: str,
+                             covers: dict | None, only=None) -> tuple[bytes, int] | None:
+    """The Price Monitor's own document, built here and now. None, having said why, when it cannot.
+
+    The same `page_reports.monitor_docx` Platform Admin sends a Monitor customer, from the same
+    `_price_monitor_markets`, under the same rule about a market whose forecast cannot go in an
+    edition (`price_monitor.why_left_out`). A customer building their own report gets the report,
+    not a lesser version of it.
+    """
+    bar = st.progress(0.0, text="Finding the markets ...")
+
+    def tell(done: int, of: int, name: str) -> None:
+        bar.progress(min(done / max(of, 1), 1.0), text=f"{done} of {of}: {name}")
+
+    try:
+        found = _price_monitor_markets(scope, tell, only=only)
+    finally:
+        bar.empty()
+    if found is None:
+        st.error("The market data could not be read just now. Nothing was built - try again in a "
+                 "minute.")
+        return None
+    today = date.today()
+    entries = [one for one in found
+               if price_monitor.why_left_out(one.get("forecast"), today) is None]
+    if not entries:
+        st.warning("No market in this report carries a forecast for the months ahead, so there "
+                   "is nothing to put in it. Nothing was built.")
+        return None
+    return page_reports.monitor_docx(
+        **price_monitor.edition_parts(entries, today), heading="Price Monitor", subtitle=subtitle,
+        edition=edition, customer=customer, today=today, coverage=covers), len(entries)
+
+
+def _keep_the_report(document: bytes, markets: int, *, file_name: str, line: str, what: str,
+                     runtime_access: RuntimeAccess | None) -> None:
+    """Hold the built document for the download button, and write down that it was built.
+
+    The usage row is `what` - one of two fixed names - and not the markets chosen. A row per
+    market would turn "the pages this customer opened" into a list of hundreds of one-off names.
+    """
+    st.session_state[REPORT_READY] = {"document": document, "file_name": file_name,
+                                      "markets": markets, "line": line}
+    email = _signed_in_email()
+    if not email:
+        return
+    try:
+        build_platform_admin_service().record_page_view(
+            email=email, page=what,
+            company_id=runtime_access.company.company_id if runtime_access else "",
+            user_id=runtime_access.user.user_id if runtime_access else "")
+    except Exception:  # noqa: BLE001 - a usage row never decides whether a report is handed over
+        logging.getLogger(__name__).exception("a report a customer built could not be recorded")
+
+
+def _render_the_built_report() -> None:
+    """The download button for whatever was built last, and nothing at all where nothing was."""
+    ready = st.session_state.get(REPORT_READY)
+    if not isinstance(ready, dict) or not ready.get("document"):
+        return
+    count = int(ready.get("markets") or 0)
+    st.success(f"{ready.get('line') or 'Your report'} is ready: {count} "
+               f"market{'' if count == 1 else 's'}, "
+               f"{len(ready['document']) / 1_000_000:.1f} MB.")
+    st.download_button("Download the report (Word)", data=ready["document"],
+                       file_name=str(ready.get("file_name") or "Price_Monitor.docx"),
+                       mime=price_monitor.DOCX, key="customer_report_download", type="primary")
+    st.divider()
+
+
+def _render_standard_edition(scope, held: dict, customer: str,
+                             runtime_access: RuntimeAccess | None) -> None:
+    """Half B: the standard monthly or quarterly edition for a group the customer holds."""
+    st.markdown("**The standard edition for a group you hold**")
+    st.caption("The same report a Price Monitor customer is sent: every market in the group that "
+               "carries a forecast today, each with the market intelligence behind it, and a "
+               "closing page naming every chemical the group covers.")
+    if not held:
+        st.info("A standard edition is built from a group on your subscription, and no group is "
+                "in force for this account today. The half below builds a report from markets "
+                "you choose.")
+        return
+    group_col, period_col = st.columns([2, 1])
+    with group_col:
+        chosen = st.selectbox("Group", _alphabetical(list(held)),
+                              key="customer_report_group")
+    with period_col:
+        cadence = st.selectbox("Period", [word for word, _code in customer_reports.CADENCES],
+                               key="customer_report_cadence")
+    subscription = held[chosen]
+    code = dict(customer_reports.CADENCES)[cadence]
+    edition = customer_reports.edition_name(subscription, code, date.today())
+    st.caption(f"The {edition} edition for {price_monitor.subtitle(subscription)}.")
+    if not st.button(f"Build the {edition} edition", type="primary",
+                     key="customer_report_build_standard"):
+        return
+    try:
+        covers = price_monitor.coverage(subscription)
+    except (OSError, ValueError):
+        # The route graph is a file. The edition is worth having without its closing page.
+        covers = {}
+    built = _build_a_customer_report(
+        scope, subtitle=price_monitor.subtitle(subscription), edition=f"{edition} edition",
+        customer=customer, covers=covers)
+    if built is None:
+        return
+    document, markets = built
+    _keep_the_report(
+        document, markets,
+        file_name=customer_reports.file_name(
+            customer or chosen, customer_reports.as_cadence(subscription, code), edition),
+        line=f"The {edition} edition for {chosen}",
+        what=customer_reports.STANDARD_EDITION, runtime_access=runtime_access)
+    st.rerun()
+
+
+def _render_report_to_order(scope, customer: str, runtime_access: RuntimeAccess | None) -> None:
+    """Half A: a report for markets the customer picks, inside what their subscription opens."""
+    st.markdown("**A report for markets you choose**")
+    st.caption("Not a standard edition: pick the chemicals and markets you want and the same "
+               "report is built for those alone. Leave a box empty to take everything in it.")
+    markets = _forecast_markets_within(scope)
+    if markets is None:
+        st.info("The market data is on its way. Refresh in a moment.")
+        return
+    if not markets:
+        st.info("No market your account covers carries a forecast today, so there is nothing to "
+                "build a report from yet.")
+        return
+    # The store's words and the reader's, side by side: the selectors are drawn in the reader's,
+    # and the choice is carried back to the store's, which is what the builder's filter compares.
+    said = {(chemical, geography, incoterm):
+            (_display_market_dimension(chemical), geography, incoterm)
+            for chemical, geography, incoterm in markets}
+    chosen_chemicals = st.multiselect(
+        "Chemicals", customer_reports.alphabetical(name for name, _g, _i in said.values()),
+        key="customer_report_chemicals")
+    want = set(chosen_chemicals)
+    geographies = customer_reports.alphabetical(
+        geography for name, geography, _i in said.values() if not want or name in want)
+    chosen_geographies = st.multiselect("Markets", geographies,
+                                        key="customer_report_geographies")
+    keep = customer_reports.chosen_markets(said.values(), chosen_chemicals, chosen_geographies)
+    wanted = {store for store, shown in said.items() if shown in keep}
+    st.caption(f"{len(wanted)} market{'' if len(wanted) == 1 else 's'} chosen. Each one asks the "
+               f"engine for its own forecast, so a wide choice takes a few minutes.")
+    if not wanted:
+        return
+    if not st.button("Build this report", type="primary", key="customer_report_build_chosen"):
+        return
+    shown = [said[store] for store in wanted]
+    built = _build_a_customer_report(
+        scope, subtitle=customer_reports.subtitle_for_chosen(shown), edition="Built to order",
+        customer=customer, covers={}, only=wanted)
+    if built is None:
+        return
+    document, markets_in = built
+    _keep_the_report(
+        document, markets_in,
+        file_name=customer_reports.to_order_file_name(customer, date.today()),
+        line="The report you asked for", what=customer_reports.BUILT_TO_ORDER,
+        runtime_access=runtime_access)
+    st.rerun()
+
+
+def render_customer_reports(runtime_access: RuntimeAccess | None) -> None:
+    """The Reports page: the Monitor's own document, built by the customer who holds the markets.
+
+    Stefan, 4 December 2026, after the KPX Chemicals meeting: *"For customers with Direct Access we
+    need to have Reports tab in the customer facing section. Besides the page reports, they should
+    be able to A) Create a price monitor report within the scope of the subscription but not
+    pre-defined B) Choose the standard reports monthly/quarterly for the Group(s)."*
+
+    Both halves build the SAME document Platform Admin sends a Price Monitor customer, through the
+    same `_price_monitor_markets` and the same `page_reports.monitor_docx`. The only difference is
+    which markets go in it: the group's, or the ones the reader picked.
+
+    The entitlement is not asked here. It is asked where it always was, inside
+    `_price_monitor_markets`, and a choice made on this page can only subtract from what that
+    returned. Nothing built here is written to the Monitor's issue register: that register is the
+    record of what HTC SENT a Monitor customer, and a customer helping themselves has no place in
+    it. What is written is a usage row, so the Usage page shows what was pulled and when.
+
+    Where login is off there is nobody to hold a subscription, so the standard half says so and
+    the page runs on the full scope - which is how it is read on Stefan's own machine.
+    """
+    st.subheader("Reports")
+    st.caption("The written report, on demand. Everything here stays inside what your "
+               "subscription covers: the chemicals, the markets and the months ahead it opens.")
+    scope = runtime_access.scope if runtime_access is not None else ALL_OF_THE_COMPANYS
+    customer = (str(getattr(runtime_access.company, "name", "") or "").strip()
+                if runtime_access is not None else "")
+    held = customer_reports.by_group_name(customer_reports.held(
+        _customer_subscriptions(runtime_access), datetime.now(timezone.utc)))
+
+    _render_the_built_report()
+    _render_standard_edition(scope, held, customer, runtime_access)
+    st.divider()
+    _render_report_to_order(scope, customer, runtime_access)
 
 
 def _platform_admin_internal_renderers() -> dict[str, object]:
@@ -7908,6 +8183,8 @@ def main() -> None:
         render_historic_pricing(runtime_access)
     elif page == "Market Intelligence":
         render_market_intelligence(runtime_access)
+    elif page == customer_reports.PAGE:
+        render_customer_reports(runtime_access)
     else:
         render_market_forecast(runtime_access)
 

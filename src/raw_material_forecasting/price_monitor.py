@@ -19,7 +19,7 @@ says what is due and since when, so that "by hand" does not become "forgotten".
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Iterable
 
 from raw_material_forecasting.platform_admin import products
@@ -147,14 +147,15 @@ def coverage(subscription: Subscription, graph=None) -> dict[str, object]:
             "name": group_name, "regions": regions}
 
 
-def _for_a_file_name(text: str) -> str:
+def for_a_file_name(text: str) -> str:
+    """A word fit for a file name: letters and digits kept, everything else a hyphen."""
     return "-".join("".join(ch if ch.isalnum() else " " for ch in text).split())
 
 
 def file_name(company_name: str, subscription: Subscription, edition: str) -> str:
     group, _regions = _words(subscription)
     return "Price_Monitor_" + "_".join(
-        _for_a_file_name(part) for part in (company_name, group, edition)) + ".docx"
+        for_a_file_name(part) for part in (company_name, group, edition)) + ".docx"
 
 
 def email_subject(subscription: Subscription, edition: str) -> str:
@@ -162,14 +163,98 @@ def email_subject(subscription: Subscription, edition: str) -> str:
     return f"HTC Global Price Monitor - {group} - {edition}"
 
 
-def email_body(subscription: Subscription, edition: str, markets: int) -> str:
-    """What the customer reads above the attachment. Shown on the page before it is sent."""
+def email_body(subscription: Subscription, edition: str, markets: int,
+               today: date | None = None) -> str:
+    """What the customer reads above the attachment. Shown on the page before it is sent.
+
+    Rewritten with the report on 5 December 2026. It described six months of history and a page
+    per market, which is not the document attached any more: one quarter each way, read one chain
+    at a time, with a contents table at the front.
+    """
     group, regions = _words(subscription)
+    window = edition_window(today)
     return (
         "Dear customer,\n\n"
         f"Attached is the HTC Global Price Monitor for {group}, {regions}: the {edition} edition.\n\n"
-        f"It covers {markets} market{'' if markets == 1 else 's'}. For each one it shows the "
-        "price over the last six months, the last three months in figures, and the forecast "
-        "for the months ahead.\n\n"
+        f"It covers {markets} market{'' if markets == 1 else 's'}, read one chain at a time - each "
+        f"raw material with the feedstock that sets its cost. For each one it shows what the "
+        f"market did in {window['period']}, the price now, and the forecast through "
+        f"{window['next_period']} with the range around it. It opens with a contents table and a "
+        f"short introduction, and closes with an outlook for the quarter ahead.\n\n"
         "Kind regards,\n"
         "HTC Global")
+
+# ---------------------------------------------------------------------------------------------
+# The quarter an edition is about.
+#
+# Stefan, 5 December 2026: a quarterly report looks one quarter back and one quarter forward and
+# no further - the prices, the forecast and the market intelligence alike. One quarter, worked out
+# once here, so the window the intelligence is cut to and the window the prices are cut to cannot
+# come apart. The Monitor's cadence lives in this module, which is why the arithmetic does too.
+# ---------------------------------------------------------------------------------------------
+def quarter_of(day: date) -> tuple[int, int]:
+    return day.year, (day.month - 1) // 3 + 1
+
+
+def quarter_name(year: int, quarter: int) -> str:
+    return f"Q{quarter} {year}"
+
+
+def quarter_first(year: int, quarter: int) -> date:
+    return date(year, (quarter - 1) * 3 + 1, 1)
+
+
+def quarter_after(year: int, quarter: int) -> tuple[int, int]:
+    return (year + 1, 1) if quarter == 4 else (year, quarter + 1)
+
+
+def quarter_last(year: int, quarter: int) -> date:
+    return quarter_first(*quarter_after(year, quarter)) - timedelta(days=1)
+
+
+def edition_window(today: date | None = None) -> dict[str, object]:
+    """The quarter behind and the quarter ahead, by name and by date.
+
+    An edition dated 5 December 2026 is the Q4 2026 edition: prices from 1 October, a forecast to
+    31 March 2027, and intelligence from 1 October. Four values, one source.
+    """
+    today = today or date.today()
+    year, quarter = quarter_of(today)
+    ahead = quarter_after(year, quarter)
+    return {"period": quarter_name(year, quarter), "next_period": quarter_name(*ahead),
+            "priced_from": quarter_first(year, quarter),
+            "forecast_until": quarter_last(*ahead)}
+
+
+def edition_parts(entries, today: date | None = None, graph=None) -> dict[str, object]:
+    """Everything `page_reports.monitor_docx` needs about an edition that is not its title.
+
+    The markets gathered for an edition are a flat list. What the report reads is CHAINS - a raw
+    material and the feedstock that sets its cost - with the quarter's intelligence sorted into
+    what belongs to one chain and what belongs to all of them. That is `monitor_chains.dressed`,
+    and this is the one place that calls it, so the Reports page a customer builds from and the
+    Platform Admin button that sends an edition cannot come to build two different reports.
+
+    The route graph is a file. Where it will not open there are no chains to make, so each market
+    stands as its own chain with no feedstock beside it: an edition is worth sending without the
+    pairing and is not worth losing to a file.
+    """
+    from raw_material_forecasting import monitor_chains
+
+    today = today or date.today()
+    window = edition_window(today)
+    if graph is None:
+        try:
+            from raw_material_forecasting.chemical_routes import load_graph
+
+            graph = load_graph()
+        except (OSError, ValueError):
+            graph = None
+    if graph is None:
+        made = {"chains": [{"material": dict(entry), "feedstock": None,
+                            "intelligence": entry.get("intelligence") or {}, "signals": []}
+                           for entry in entries or ()],
+                "backdrop": [], "industry": [], "condition": None, "reading": None}
+    else:
+        made = monitor_chains.dressed(entries, graph, since=window["priced_from"], until=today)
+    return {**made, **window}

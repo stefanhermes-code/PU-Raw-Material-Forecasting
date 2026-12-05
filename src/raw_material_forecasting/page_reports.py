@@ -18,10 +18,12 @@ from pathlib import Path
 from raw_material_forecasting import how_to_read
 from raw_material_forecasting.mi_report import (
     ASSETS, BLUE, BODY, GREY, H1, H2, HTC_LOGO, NAVY, PI3_LOGO, RULE, SMALL, TITLE, _NS,
-    _content_width, _core, _CONTENT_TYPES, _figures_table, _footer, _h1, _h2, _header, _HDR_RELS,
-    _image, _p, _R, _RELS, _run, _STYLES, _table,
+    _content_width, _core, _CONTENT_TYPES, _figures_table, _footer, _h1, _h2, _h3, _header,
+    _HDR_RELS, _image, _p, _R, _RELS, _run, _SETTINGS, _STYLES, _table, contents,
 )
 from raw_material_forecasting import mi_report
+from raw_material_forecasting import monitor_chains
+from raw_material_forecasting import price_monitor
 from raw_material_forecasting.page_chart import price_chart_png
 
 # Six months of history on the graph (Stefan, 23 September 2026).
@@ -52,6 +54,7 @@ def _doc_rels(with_chart: bool, charts: tuple[str, ...] = ()) -> str:
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             f'<Relationship Id="rIdStyles" Type="{_R}/styles" Target="styles.xml"/>'
+            f'<Relationship Id="rIdSettings" Type="{_R}/settings" Target="settings.xml"/>'
             f'<Relationship Id="rIdHeader" Type="{_R}/header" Target="header1.xml"/>'
             f'<Relationship Id="rIdFooter" Type="{_R}/footer" Target="footer1.xml"/>'
             f'<Relationship Id="rIdHtc" Type="{_R}/image" Target="media/htc_global.png"/>'
@@ -107,7 +110,7 @@ def _forecast_names(days: list[date]) -> tuple[str, list[str], list[str]]:
 
 
 def _last_months(rows: list[tuple[date, float]], months: int = TABLE_MONTHS):
-    """The last few months as one row each: (first of month, price, low, high, prints, newest day).
+    """The months asked for as one row each: (first of month, price, low, high, prints, newest day).
 
     Stefan, 23 November 2026: "the table is a bit too long, 3 months history is enough". The table
     listed every reading in the window. On TDI Europe that was eleven rows, five of them the same
@@ -146,12 +149,19 @@ def _last_months(rows: list[tuple[date, float]], months: int = TABLE_MONTHS):
     return out
 
 
-def _months_table(rows: list[tuple[date, float]], currency: str, width: int,
-                  today: date) -> list[str]:
-    """The last three months as a table, and the sentence that says what a row is."""
-    months = _last_months(rows)
+def _months_table(rows: list[tuple[date, float]], currency: str, width: int, today: date,
+                  months: int = TABLE_MONTHS) -> list[str]:
+    """The last few months as a table, and the sentence that says what a row is.
+
+    `months` is how many to show. Three by default, which is the Forecast page's report; the Price
+    Monitor's edition passes the months inside the quarter it covers. Before 5 December 2026 it
+    could not: an edition whose prints had been cut to the quarter still asked for three months
+    and got "September 2026 - no price printed" over a quarter that starts in October, which is
+    the report contradicting its own window.
+    """
+    months = _last_months(rows, months)
     if not any(price is not None for _s, price, _lo, _hi, _n, _last in months):
-        return [_p(_run("This market has not printed a price in the last three months."))]
+        return [_p(_run("This market has not printed a price in the period this report covers."))]
     body = []
     for start, price, low, high, _prints, last in months:
         name = start.strftime("%B %Y")
@@ -193,6 +203,8 @@ def _package(body: str, title: str, chart: bytes | None, assets: Path,
                          _doc_rels(chart is not None, tuple(charts)))
         archive.writestr("word/_rels/header1.xml.rels", _HDR_RELS)
         archive.writestr("word/styles.xml", _STYLES)
+        # `updateFields`, so a contents table arrives with its page numbers already filled in.
+        archive.writestr("word/settings.xml", _SETTINGS)
         archive.writestr("word/header1.xml", _header())
         archive.writestr("word/footer1.xml", _footer(title))
         archive.writestr("word/document.xml", document)
@@ -325,66 +337,754 @@ def forecast_docx(history, forecast, *, market: dict, currency: str, today_price
     return _package("".join(parts), title, png, assets)
 
 
-def _how_to_read_section(*, has_intelligence: bool) -> list[str]:
-    """"How to read this report", in the report's own house style.
+# ----------------------------------------------------------------- the edition, chain by chain
+# Stefan, 5 December 2026, on the 57-page edition that went before this one: nobody wants a
+# 57-page report. It is a QUARTERLY report, so neither the prices nor the intelligence reaches
+# further than one quarter in either direction; it opens with a contents table and an
+# introduction, not with an explainer; "In this edition" carries the feedstocks and has narrative
+# in it; and then it is read one CHAIN at a time - the raw material and the feedstock that sets
+# its cost - in five parts, in this order:
+#
+#   1. market intelligence, the market and its signals, and NOT the capacity roster;
+#   2. the current price of the raw material;
+#   3. the current price of the feedstock;
+#   4. the forecast for the raw material;
+#   5. the forecast for the feedstock.
+#
+# A short outlook for the whole of the next quarter closes it, and what used to stand at the front
+# - how to read a forecast - is Appendix A.
+#
+# The sentences this file writes are rules, not editorial. Where the approved draft said "TDI is
+# the one to watch", the rule is "the chain where the material and its feedstock both rise
+# fastest"; where it described the Hormuz quarter in a paragraph, the rule renders the condition's
+# own words and the signals behind them. Nothing here states a direction the figures above it do
+# not carry.
+EDITION_CHART_CM = (16.5, 5.0)
+EDITION_CHART_PIXELS = (1150, int(1150 * 5.0 / 16.5))
+# The flag colour for an indication and for a graded supply chain. The house amber
+# (`mi_report.AMBER`) is a dark gold that reads as decoration at small sizes; this is the one
+# Stefan approved on the reshaped draft, and it is named here rather than imported so that
+# changing it cannot reach the Market Intelligence report.
+FLAG = "B45309"
 
-    The wording is `how_to_read.blocks`. The standalone explainer the Forecast page hands out is
-    set in plain Calibri with no logo, no header and no footer, because it was written before
-    there was a house style to set it in; carried into the Monitor it would be the one section of
-    a branded report that does not look like the rest of it.
+
+def _opens(text: str) -> str:
+    """The first letter of a built sentence, capitalised.
+
+    The sentences in this file are assembled from rules, and a rule that answers "one" or "all"
+    does not know whether its answer lands mid-sentence or starts one.
     """
-    parts = [_p(_run("How to read this report", size=TITLE, bold=True, color=NAVY), after=40,
-                page_break=True, keep_next=True),
-             _p(_run("Read this once. It applies to every market in the edition.", size=BODY,
-                     color=BLUE), after=240, rule_bottom=RULE)]
-    for kind, text in how_to_read.blocks(has_intelligence=has_intelligence):
-        if kind == "h1":
-            parts.append(_h1(text))
-        elif kind == "h2":
-            parts.append(_h2(text))
-        elif kind == "lead":
-            parts.append(_p(_run(text, size=H2, bold=True, color=NAVY), before=80, after=160))
-        elif kind == "note":
-            parts.append(_p(_run(text, size=SMALL, italic=True, color=GREY), before=320,
-                            after=160))
-        else:
-            parts.append(_p(_run(text)))
-    return parts
+    return text[:1].upper() + text[1:] if text else text
 
 
-def _intelligence_section(payload: dict, width: int, today: date) -> list[str]:
-    """One market's intelligence, under its forecast, from the Market Intelligence page's own body.
+def _body(text: str, *, after: int = 140) -> str:
+    return _p(_run(text), after=after)
 
-    `payload` is what that page holds for the market: `plants`, `pipeline`, `developments`,
-    `horizons`, `condition`, and the `chemical` and `geography` they were read for. An empty
-    payload returns nothing rather than a heading over "nothing recorded yet".
+
+def _note(text: str, *, before: int = 0, after: int = 160) -> str:
+    return _p(_run(text, size=SMALL, italic=True, color=GREY), before=before, after=after)
+
+
+def _lead(text: str) -> str:
+    return _p(_run(text, size=H2, color=BLUE), after=200)
+
+
+def _bullet(text: str) -> str:
+    return _p(_run("\u2022  ", bold=True, color=BLUE) + _run(text), after=80)
+
+
+def _spoken(day: date) -> str:
+    return day.strftime("%d %B %Y").lstrip("0")
+
+
+def _series(entry: dict) -> list[tuple[date, float]]:
+    """One market's prints as (day, value), oldest first, with anything undated dropped."""
+    return [(day, float(value)) for day, value in
+            ((_as_date(d), v) for d, v in (entry.get("history") or [])) if day is not None]
+
+
+def _ahead(entry: dict) -> list[tuple[date, float, float | None, float | None]]:
+    return [(day, float(value), None if low is None else float(low),
+             None if high is None else float(high))
+            for day, value, low, high in
+            ((_as_date(p), v, lo, hi) for p, v, lo, hi in (entry.get("forecast") or []))
+            if day is not None]
+
+
+def _latest(entry: dict) -> tuple[date, float] | None:
+    rows = _series(entry)
+    return rows[-1] if rows else None
+
+
+def _move(entry: dict) -> float | None:
+    """Where the forecast ends against the latest print, as a percentage. None where either is
+    missing, because a direction nothing supports is worse than no direction."""
+    now, ahead = _latest(entry), _ahead(entry)
+    if now is None or not ahead:
+        return None
+    return (ahead[-1][1] - now[1]) / now[1] * 100 if now[1] else None
+
+
+def _shape(entry: dict) -> str:
+    """What the forecast path does across the quarter, in four words the outlook can use."""
+    values = [value for _day, value, _lo, _hi in _ahead(entry)]
+    if len(values) < 2:
+        return "steady"
+    first, last, top, bottom = values[0], values[-1], max(values), min(values)
+    if abs(last - first) / first < 0.005 and (top - bottom) / first < 0.01:
+        return "steady"
+    if top > values[0] and top > values[-1]:
+        return "up then back"
+    if bottom < values[0] and bottom < values[-1]:
+        return "down then up"
+    return "rising" if last > first else "easing"
+
+
+def _named(entry: dict) -> str:
+    return str((entry.get("market") or {}).get("Chemical") or "")
+
+
+# A chemical's name inside a sentence: "Toluene" -> "toluene", "PO" and "pMDI" unchanged.
+# One rule, in the module that owns the chain, so the title of a section and the sentence
+# under it cannot come to spell the same chemical two ways.
+_mid = monitor_chains.mid_sentence
+
+
+def _edition_chart(name: str, pic: int, entry: dict, *,
+                   with_forecast: bool) -> tuple[str, bytes]:
+    rows = _series(entry)
+    ahead = _ahead(entry) if with_forecast else []
+    png = price_chart_png(
+        rows, currency=str(entry.get("currency") or ""),
+        forecast=[(day, value) for day, value, _lo, _hi in ahead] or None,
+        band=[(day, low, high) for day, _v, low, high in ahead
+              if low is not None and high is not None] or None,
+        size=EDITION_CHART_PIXELS)
+    return _p(_image(f"rId{name}", EDITION_CHART_CM[0], EDITION_CHART_CM[1], 100 + pic,
+                     name), after=100), png
+
+
+def _signal_run(items, *, compact: bool = False) -> list[str]:
+    """The quarter's signals as dated entries: what changed, why it matters, what to do about it.
+
+    The edition before this one put these in a two-column table, which cramped a paragraph of
+    context into a cell; forty of them were two pages of grey nobody read. Written out, with the
+    date as its own line, each one can be read on its own.
     """
-    if not payload:
-        return []
-    if not any(payload.get(key) for key in ("plants", "pipeline", "developments", "horizons",
-                                            "condition")):
-        return []
+    out: list[str] = []
+    for one in items:
+        flag = ("" if str(getattr(one, "confidence", "")).upper() != "INDICATION"
+                else _run("Indication  \u00b7  ", size=SMALL, bold=True, color=FLAG, caps=True))
+        kind = str(getattr(one, "type", "") or "").strip()
+        out.append(_p(flag + _run(mi_report.mi.format_development_date(one), size=SMALL,
+                                  bold=True, color=BLUE, caps=True)
+                      + (_run(f"  \u00b7  {kind}", size=SMALL, color=GREY) if kind else ""),
+                      before=140, after=30, keep_next=True))
+        said = str(getattr(one, "development", "") or "").rstrip(".")
+        context = str(getattr(one, "context", "") or "")
+        meaning = str(getattr(one, "implication", "") or "")
+        out.append(_p(_run(said + ".", bold=True, color=NAVY),
+                      after=30 if (context or meaning) else 100, keep_next=bool(context or meaning)))
+        if context:
+            out.append(_p(_run(context, size=SMALL, color=GREY) if compact else _run(context),
+                          after=30 if meaning else 100))
+        if meaning:
+            out.append(_p(_run("What it means: ", size=SMALL, bold=True, color=NAVY)
+                          + _run(meaning.rstrip(".") + ".", size=SMALL, color=NAVY), after=100))
+    return out
+
+
+def _cover(heading: str, subtitle: str, edition: str, customer: str, today: date,
+           chains: list[dict], period: str, next_period: str) -> list[str]:
+    materials = [chain["material"] for chain in chains]
+    paired = [chain for chain in chains if chain.get("feedstock")]
+    what = (f"{_opens(_spelled(len(materials)))} raw "
+            f"material{'' if len(materials) == 1 else 's'}"
+            + ("" if not paired
+               else f", {_spelled(len(paired))} of them with the feedstock that sets the cost"
+               if len(paired) != len(materials)
+               else ", with the feedstock that sets its cost" if len(paired) == 1
+               else ", each with the feedstock that sets its cost"))
     return [
-        _h1("Market Intelligence"),
-        mi_report.sections(payload.get("plants") or (), payload.get("pipeline") or (),
-                           payload.get("developments") or (), payload.get("horizons") or (),
-                           str(payload.get("chemical") or ""), str(payload.get("geography") or ""),
-                           today, width, payload.get("condition"), rank=2),
+        _p(_image("rIdHtc", 2.6, 2.6, 1, "HTC Global"), after=240),
+        _p(_run(heading, size=TITLE, bold=True, color=NAVY), after=40),
+        _p(_run(subtitle, size=H1, color=BLUE), after=60),
+        _p(_run(" \u00b7 ".join(part for part in (edition, customer) if part), bold=True,
+                color=NAVY), after=40),
+        _p(_run(_spoken(today), color=GREY), after=240, rule_bottom=RULE),
+        _lead(f"{what}: where the price stands at the end of {period}, "
+              f"what moved it, and what we expect through {next_period}."),
     ]
 
 
-def _coverage_section(coverage: dict, in_this_edition: set[str], width: int) -> list[str]:
+def _recorded(backdrop: list, reading=None) -> bool:
+    """Whether the quarter's chain-wide items earn a record of their own at the back.
+
+    They do when something above has already read them - the shipping Impact line - or when there
+    are more of them than an introduction can carry. A handful with nothing standing over them is
+    read in the introduction and printed nowhere else: an appendix that repeats the four items on
+    the page before it is the habit this edition was reshaped to break.
+    """
+    return bool(backdrop) and (reading is not None or len(backdrop) > 4)
+
+
+def _introduction(subtitle: str, period: str, next_period: str, priced_from: date | None,
+                  today: date, chains: list[dict], condition, backdrop: list,
+                  reading=None) -> list[str]:
+    materials = _listed([_named(chain["material"]) for chain in chains]) or "no market"
+    feeds = [_mid(_named(chain["feedstock"])) for chain in chains if chain.get("feedstock")]
+    parts = [
+        _h1("1  Introduction", page_break=True),
+        _body(f"This is the {period} edition of the HTC Global Price Monitor for {subtitle}. It "
+              f"covers {materials}"
+              + (f", and beside each one the feedstock that does most to set its cost: "
+                 f"{_listed(feeds)}." if feeds else ".")
+              + (" A polyurethane buyer who watches only the finished isocyanate is reading the "
+                 "second half of the sentence." if feeds else "")),
+        _body(f"The report looks one quarter back and one quarter forward, and no further."
+              + (f" Prices run from {_spoken(priced_from)} to {_spoken(today)};"
+                 if priced_from else "")
+              + f" the forecast runs to the end of {next_period}. The market intelligence is cut "
+                f"the same way: what happened in {period}, not a standing history."),
+        _h2("1.1  How it is arranged"),
+        _body("After this introduction comes one table of every chemical in the edition and where "
+              "we expect it to go. Then the chains, one at a time. Each gets the same five parts, "
+              "in the same order:"),
+        _bullet("the market intelligence behind the chain - what the market did and what the "
+                "signals say;"),
+        _bullet("the current price of the raw material;"),
+        _bullet("the current price of its feedstock;"),
+        _bullet("the forecast for the raw material;"),
+        _bullet("the forecast for the feedstock."),
+        _body(f"A short outlook for the whole of {next_period} closes the report. How to read a "
+              f"forecast figure, and what the low and high around it mean, is in Appendix A: it is "
+              f"worth reading once and does not belong in front of the numbers."),
+    ]
+    if condition is None and reading is None and not backdrop:
+        return parts
+    parts.append(_h2("1.2  The quarter's backdrop"))
+    if condition is not None:
+        parts.append(_p(_run(str(condition.state).upper() + "  \u00b7  ", bold=True, color=FLAG)
+                        + _run(f"{condition.event}  \u00b7  "
+                               f"{mi_report.mi.format_day(condition.reported)}",
+                               bold=True, color=NAVY), after=60))
+        if getattr(condition, "note", ""):
+            parts.append(_body(str(condition.note).rstrip(".") + "."))
+        parts.append(_body(
+            "This shaped every price in the edition and it is not a chemical. A supply chain "
+            "graded like this reaches every market in the report at once - through the feedstocks, "
+            "and through freight into every landed cost - so it is set out here once rather than "
+            "repeated under each chain."))
+    if reading is not None:
+        # The one Impact line that is about the chain rather than about a chemical. It stood under
+        # every market in the edition before this one, in the same words each time.
+        meta = mi_report.mi.horizon_meta(reading)
+        parts.append(_p(_run(reading.label, size=SMALL, bold=True, color=BLUE, caps=True)
+                        + (_run(f"  \u00b7  {meta}", size=SMALL, color=GREY) if meta else ""),
+                        before=160, after=40, keep_next=True))
+        parts.append(_p(_run(reading.headline, bold=True, color=NAVY),
+                        after=40 if reading.body else 120, keep_next=bool(reading.body)))
+        if reading.body:
+            parts.append(_body(reading.body))
+    if backdrop:
+        parts.append(_body(
+            f"{_opens(_spelled(len(backdrop)))} reported "
+            f"item{'' if len(backdrop) == 1 else 's'} in {period} "
+            f"{'names' if len(backdrop) == 1 else 'name'} no single chemical and therefore "
+            f"{'belongs' if len(backdrop) == 1 else 'belong'} to the whole chain. "
+            + ("They are in Appendix B, each under its own date, with what it means for a "
+               "buyer." if _recorded(backdrop, reading)
+               else f"{'It is' if len(backdrop) == 1 else 'They are'} below, "
+                    f"{'with its date' if len(backdrop) == 1 else 'each under its own date'}.")))
+        if reading is None:
+            # Nothing above has read them, so they are read here - the newest few of a long run,
+            # and all of a short one, which is then the whole record.
+            parts.extend(_signal_run(backdrop[:4] if _recorded(backdrop, reading) else backdrop,
+                                     compact=True))
+    return parts
+
+
+# The quarter an edition is about is `price_monitor.edition_window`: the Monitor's cadence lives
+# in that module, so the window the intelligence is cut to and the window the prices are cut to
+# are the same four values, worked out once.
+_SPELLED = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+            "ten", "eleven", "twelve")
+
+
+def _spelled(count: int) -> str:
+    """A small number as a word, because "Across the 3 chains" is a figure in a sentence.
+
+    Prose spells the small ones and tables print them all. Past twelve the word is longer than the
+    figure and the figure reads better, which is where every house style draws the line.
+    """
+    return _SPELLED[count] if 0 <= count < len(_SPELLED) else f"{count:,}"
+
+
+def _listed(names: list[str]) -> str:
+    """Names in a sentence: "A", "A and B", "A, B and C"."""
+    names = [one for one in names if one]
+    if len(names) <= 1:
+        return names[0] if names else ""
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _quarter_prints(entry: dict, since: date | None) -> list[tuple[date, float]]:
+    """This market's prints inside the quarter. One quarter back and no further (Stefan)."""
+    rows = _series(entry)
+    return [(day, value) for day, value in rows if since is None or day >= since]
+
+
+def _quarter_ahead(entry: dict, until: date | None):
+    ahead = _ahead(entry)
+    return [one for one in ahead if until is None or one[0] <= until]
+
+
+# --------------------------------------------------------------------------- 2. in this edition
+def _places(chains: list[dict]) -> list[str]:
+    """The geographies an edition covers, in the order a reader meets them."""
+    out: list[str] = []
+    for chain in chains:
+        place = str((chain["material"].get("market") or {}).get("Geography") or "").strip()
+        if place and place not in out:
+            out.append(place)
+    return out
+
+
+def _in_this_edition(chains: list[dict], width: int, *, period: str, next_period: str,
+                     priced_from: date | None, until: date | None) -> list[str]:
+    """One table of every chemical in the edition, the feedstock indented under its material.
+
+    Stefan, 5 December 2026: *"the "in this edition" table should include the feedstock chemicals.
+    The table is shitty shaped. Plus put some narrative in it."* The old table was one row per
+    market with the whole forecast crammed into a third column as "Jan 2,540 · Feb 2,610 · Mar
+    2,655", which is a sentence pretending to be a cell. This one answers the two questions a
+    buyer opens an edition with - where is it now, and where is it going - in one number each, and
+    the narrative above it says which chain to look at first.
+
+    The sentences are rules, not editorial. "The one to watch" is the chain where the raw material
+    and its feedstock are BOTH expected to keep climbing, the fastest of them if there is more
+    than one; nothing is called out where no chain qualifies.
+    """
+    rows: list[list[str]] = []
+    for chain in chains:
+        for entry, is_material in ((chain["material"], True), (chain.get("feedstock"), False)):
+            if entry is None:
+                continue
+            now = _latest(entry)
+            ahead = _quarter_ahead(entry, until)
+            shift = _move(entry)
+            arrow = ("\u2192" if shift is None or abs(shift) <= 0.5
+                     else "\u2191" if shift > 0 else "\u2193")
+            name = _named(entry)
+            place = (str((entry.get("market") or {}).get("Geography") or "").strip()
+                     if len(_places(chains)) > 1 else "")
+            label = (_p(_run(name, bold=True, color=NAVY)
+                        + (_run(f"  \u00b7  {place}", size=SMALL, color=GREY) if place else ""),
+                        after=0) if is_material
+                     else _p(_run(f"      from {_mid(name)}", size=SMALL, color=GREY), after=0))
+            rows.append([label,
+                         "-" if now is None else f"{now[1]:,.0f}",
+                         "-" if not ahead else f"{ahead[-1][1]:,.0f}",
+                         "-" if shift is None else f"{arrow} {shift:+.1f}%"])
+    currency = next((str(chain["material"].get("currency") or "") for chain in chains), "")
+    moves = [(chain, _move(chain["material"])) for chain in chains]
+    rising = [chain for chain, shift in moves if shift is not None and shift > 0.5]
+    easing = [chain for chain, shift in moves if shift is not None and shift < -0.5]
+    held = [chain for chain, shift in moves if shift is None or abs(shift) <= 0.5]
+    total = len(chains)
+    said = []
+    if rising:
+        said.append(f"{'all' if len(rising) == total else _spelled(len(rising))} of the "
+                    f"{_spelled(total)} raw material{'' if total == 1 else 's'} "
+                    f"{'is' if len(rising) == 1 else 'are'} expected to move higher through "
+                    f"{next_period}")
+    if easing:
+        said.append(f"{_spelled(len(easing))} lower")
+    if held:
+        said.append(f"{_spelled(len(held))} broadly flat")
+    opening = ("Across the " + (f"{_spelled(total)} chains" if total != 1 else "one chain")
+               + " in this edition, " + (_listed(said) or "no chemical carries a forecast") + ".")
+    # Which feedstocks are pulling in the same direction as the material above them: that is the
+    # answer to "why", and it is the one thing a reader cannot get from the table alone.
+    agreeing = [_mid(_named(chain["feedstock"])) for chain, shift in moves
+                if chain.get("feedstock") and shift is not None
+                and (_move(chain["feedstock"]) or 0) * shift > 0 and abs(shift) > 0.5]
+    if agreeing:
+        opening += (f" The feedstocks tell you why: {_listed(agreeing)} "
+                    f"{'is' if len(agreeing) == 1 else 'are'} moving the same way.")
+    parts = [_h1("2  In this edition", page_break=True), _body(opening)]
+    both = [(chain, shift) for chain, shift in moves
+            if chain.get("feedstock") and shift is not None and shift > 0.5
+            and (_move(chain["feedstock"]) or 0) > 0.5]
+    if both:
+        watch, shift = max(both, key=lambda one: one[1])
+        only = (" - the only chain in this edition where the raw material and its feedstock are "
+                "both expected to keep climbing" if len(both) == 1
+                else " - the fastest of the chains where the raw material and its feedstock are "
+                     "both expected to keep climbing")
+        back = [_named(chain["material"]) for chain in chains
+                if _shape(chain["material"]) in ("up then back", "easing")
+                and chain is not watch]
+        parts.append(_body(
+            f"{_named(watch['material'])} is the one to watch: {shift:+.1f}% from today's print "
+            f"to the end of {next_period}, with {_mid(_named(watch['feedstock']))} carrying cost "
+            f"into it{only}."
+            + (f" {_listed(back)} {'is' if len(back) == 1 else 'are'} expected to give back part "
+               f"of the quarter's gain." if back else "")))
+    parts.append(_table(["Chemical", f"Now {units.pair(currency)}", f"End of {next_period}",
+                         "Over the quarter"], rows,
+                        [int(width * .40), int(width * .18), int(width * .20), int(width * .22)],
+                        numeric={1, 2, 3}))
+    newest = max((one[0] for chain in chains for one in [_latest(chain["material"])] if one),
+                 default=None)
+    parts.append(_note(
+        ("\"Now\" is the latest price printed" + (f", on {_spoken(newest)}. " if newest else ". "))
+        + f"\"Over the quarter\" is the move from that price to the end of {next_period}. "
+        + ("Prices run from " + _spoken(priced_from) + " and no further back. "
+           if priced_from else "")
+        + "Each chain's own section carries the month-by-month figures and the range around them."))
+    return parts
+
+
+# ---------------------------------------------------------------- 3..n one block per chain
+def _which_market(entry: dict) -> str:
+    """The market a price belongs to, in full, under the heading of the section that prints it."""
+    return _note(_market_line(entry.get("market") or {}), after=100)
+
+
+def _months_within(since: date | None, newest: date) -> int:
+    """How many calendar months the edition's own window reaches, at most a quarter.
+
+    A table that counts three months back from the newest print reaches outside a quarter that
+    has only run two of them, and then prints the month before the quarter as missing.
+    """
+    if since is None:
+        return TABLE_MONTHS
+    span = (newest.year * 12 + newest.month) - (since.year * 12 + since.month) + 1
+    return max(1, min(span, TABLE_MONTHS))
+
+
+def _current_price(number: str, entry: dict, *, is_material: bool, width: int, today: date,
+                   period: str, since: date | None, chart: tuple[str, int]) -> tuple[list[str], bytes]:
+    rows = _quarter_prints(entry, since)
+    name = _named(entry)
+    currency = str(entry.get("currency") or "")
+    what = "raw material" if is_material else "feedstock"
+    figures = {"Today": entry.get("today_price") or "-",
+               "Priced": entry.get("priced") or "-"}
+    if rows:
+        values = [value for _day, value in rows]
+        figures[f"{period} low"] = f"{min(values):,.0f}"
+        figures[f"{period} high"] = f"{max(values):,.0f}"
+    parts = [_h2(f"{number}  Current price \u2013 {name}"), _which_market(entry),
+             _figures_table(figures, width)]
+    if not rows:
+        parts.append(_body(f"{name} printed no price in {period}."))
+        return parts, b""
+    graph, png = _edition_chart(chart[0], chart[1], dict(entry, history=rows),
+                                with_forecast=False)
+    parts.append(graph)
+    parts.extend(_months_table(rows, currency, width, today,
+                               _months_within(since, rows[-1][0])))
+    if entry.get("note"):
+        parts.append(_note(str(entry["note"])))
+    parts.append(_note(f"The {what}'s price through {period} only."))
+    return parts, png
+
+
+def _forecast_price(number: str, entry: dict, *, width: int, until: date | None,
+                    next_period: str, since: date | None,
+                    chart: tuple[str, int]) -> tuple[list[str], bytes]:
+    name = _named(entry)
+    currency = str(entry.get("currency") or "")
+    ahead = _quarter_ahead(entry, until)
+    parts = [_h2(f"{number}  Forecast \u2013 {name}"), _which_market(entry)]
+    if not ahead:
+        parts.append(_body(f"{name} does not carry a forecast in this edition. A market joins as "
+                           f"soon as it holds enough price history to be forecast."))
+        return parts, b""
+    heading, long_names, short_names = _forecast_names([day for day, _v, _lo, _hi in ahead])
+    parts.append(_figures_table({label: f"{value:,.0f}" for label, (_d, value, _lo, _hi)
+                                 in zip(short_names, ahead)}, width))
+    graph, png = _edition_chart(chart[0], chart[1],
+                                dict(entry, history=_quarter_prints(entry, since),
+                                     forecast=[(day, value, low, high)
+                                               for day, value, low, high in ahead]),
+                                with_forecast=True)
+    parts.append(graph)
+    parts.append(_table([heading, f"Forecast {units.pair(currency)}", "Low", "High"],
+                        [[label, f"{value:,.0f}",
+                          "-" if low is None else f"{low:,.0f}",
+                          "-" if high is None else f"{high:,.0f}"]
+                         for label, (_d, value, low, high) in zip(long_names, ahead)],
+                        [int(width * .34), int(width * .22), int(width * .22), int(width * .22)],
+                        numeric={1, 2, 3}))
+    parts.append(_note(f"The forecast reaches to the end of {next_period} and no further. The low "
+                       f"and high are the range the forecast has held eight times in ten when it "
+                       f"was measured against what the market did."))
+    return parts, png
+
+
+def _chain_block(number: int, chain: dict, *, width: int, today: date, period: str,
+                 next_period: str, since: date | None, until: date | None,
+                 charts: dict[str, bytes], place: str = "") -> list[str]:
+    """One chain: the intelligence behind it, then the four prices, in Stefan's order.
+
+    1 market intelligence, 2 the raw material's price now, 3 the feedstock's price now, 4 the raw
+    material's forecast, 5 the feedstock's forecast. The capacity roster and the new-capacity
+    pipeline are deliberately not here - *"not put nameplate capacity etc. that is too much
+    detail, just the market information and signals but elaborate"* - they stay on the Market
+    Intelligence page, and Appendix A says where they went.
+    """
+    material, feedstock = chain["material"], chain.get("feedstock")
+    name = _named(material)
+    titled = monitor_chains.chain_title(chain) or name
+    parts = [_h1(f"{number}  {titled}" + (f" \u00b7 {place}" if place else ""), page_break=True)]
+    route = str(chain.get("route") or "")
+    if route:
+        parts.append(_lead(route))
+    elif feedstock is not None:
+        parts.append(_lead(f"{_named(feedstock)} is the feedstock that does most to set the cost "
+                           f"of {_mid(name)}, and it turns first."))
+    parts.append(_h2(f"{number}.1  Market intelligence"))
+    payload = chain.get("intelligence") or {}
+    # The market's own readings, and not the two standing ones. Stefan, 5 December 2026: *"not put
+    # nameplate capacity etc. that is too much detail, just the market information and signals but
+    # elaborate"*. `standing` marks exactly those two - who owns the capacity, what is being built
+    # - and they are on the Market Intelligence page in full. The shipping line is left out too:
+    # it is about the chain, not the chemical, and it is read once in section 1.2.
+    horizons = [one for one in payload.get("horizons") or ()
+                if not one.standing and one.label != mi_report.mi.LOGISTICS_LABEL]
+    if horizons:
+        parts.append(_body(f"What the market did, as the Market Intelligence page reads it on "
+                           f"{_spoken(today)}. Each line says how many signals stand behind it "
+                           f"and how recent they are."))
+        for horizon in horizons:
+            meta = mi_report.mi.horizon_meta(horizon)
+            parts.append(_p(_run(horizon.label, size=SMALL, bold=True, color=BLUE, caps=True)
+                            + (_run(f"  \u00b7  {meta}", size=SMALL, color=GREY) if meta else "")
+                            + (_run(f"  \u00b7  {horizon.aging}", size=SMALL, bold=True,
+                                    color=BLUE) if horizon.aging else ""),
+                            before=160, after=40, keep_next=True))
+            parts.append(_p(_run(horizon.headline, bold=True, color=NAVY),
+                            after=40 if horizon.body else 120, keep_next=bool(horizon.body)))
+            if horizon.body:
+                parts.append(_body(horizon.body))
+    if not horizons:
+        parts.append(_body(f"No reading of {_mid(name)} stands on evidence recent enough to print "
+                           f"this quarter. What was reported is below, each item under its own "
+                           f"date."))
+    named = _listed([_mid(one) for one in
+                     (name, _named(feedstock) if feedstock is not None else "") if one])
+    parts.append(_h3(f"What was reported about {named} in {period}"))
+    signals = list(chain.get("signals") or ())
+    if signals:
+        parts.extend(_signal_run(signals))
+    else:
+        parts.append(_body(f"No signal naming {named} was recorded in {period}. What moved this "
+                           f"chain is in the quarter's backdrop, in the introduction."))
+    parts.append(_note("Signals are collected worldwide and are not narrowed to this report's "
+                       "geography: what a producer does in one region sets what buyers in every "
+                       "other one are quoted next. Chain-wide signals are in section 1.2.",
+                       before=120))
+    order: list[tuple[str, dict, bool, bool]] = [
+        (f"{number}.2", material, True, False),
+    ]
+    if feedstock is not None:
+        order.append((f"{number}.3", feedstock, False, False))
+        order.append((f"{number}.4", material, True, True))
+        order.append((f"{number}.5", feedstock, False, True))
+    else:
+        order.append((f"{number}.3", material, True, True))
+    for label, entry, is_material, is_forecast in order:
+        key = f"Chart{len(charts) + 1}"
+        if is_forecast:
+            block, png = _forecast_price(label, entry, width=width, until=until,
+                                         next_period=next_period, since=since,
+                                         chart=(key, len(charts) + 1))
+        else:
+            block, png = _current_price(label, entry, is_material=is_material, width=width,
+                                        today=today, period=period, since=since,
+                                        chart=(key, len(charts) + 1))
+        if png:
+            charts[key] = png
+        parts.extend(block)
+    return parts
+
+
+# ------------------------------------------------------------------------- the closing outlook
+def _chain_sentence(chain: dict, next_period: str) -> str:
+    """One chain's line in the outlook. The shape of the forecast path, in words, and the number.
+
+    Nothing here states a direction the figures above it do not carry: the percentage is the move
+    from the latest print to the last forecast month, and the words are `_shape`, which reads the
+    path itself.
+    """
+    material = chain["material"]
+    shift, shape = _move(material), _shape(material)
+    feedstock = chain.get("feedstock")
+    feed_shift = _move(feedstock) if feedstock is not None else None
+    if shift is None:
+        return (f"No forecast in this edition. {_named(material)} rejoins the outlook as soon as "
+                f"it holds enough price history to be forecast.")
+    said = {
+        "rising": f"Still rising: {shift:+.1f}% from today's print to the end of {next_period}.",
+        "easing": f"Easing: {shift:+.1f}% from today's print to the end of {next_period}.",
+        "up then back": f"Up, then back: {shift:+.1f}% net over the quarter.",
+        "down then up": f"Down, then up: {shift:+.1f}% net over the quarter.",
+        "steady": f"Flat: the forecast holds within a percent of today's print ({shift:+.1f}%).",
+    }[shape]
+    if feedstock is not None and feed_shift is not None:
+        # The display name as it stands, because this starts a sentence: "PO", not "Po".
+        feed = _named(feedstock)
+        if feed_shift > 0.5 and shift > 0.5:
+            said += f" {feed} is carrying cost straight into it ({feed_shift:+.1f}%)."
+        elif feed_shift < -0.5 and shift < -0.5:
+            said += f" {feed} is giving back first ({feed_shift:+.1f}%)."
+        else:
+            said += (f" {feed} is expected to go the other way ({feed_shift:+.1f}%), so watch the "
+                     f"gap between them.")
+    if shift > 2:
+        said += " This is a chain where a buyer gains by covering early."
+    elif shift < -2:
+        said += " A buyer who can wait should."
+    return said
+
+
+def _outlook(number: int, chains: list[dict], *, next_period: str, condition,
+             signals: int) -> list[str]:
+    shapes = {_shape(chain["material"]) for chain in chains if _move(chain["material"]) is not None}
+    moves = [_move(chain["material"]) for chain in chains]
+    up = [one for one in moves if one is not None and one > 0.5]
+    down = [one for one in moves if one is not None and one < -0.5]
+    parts = [
+        _h1(f"{number}  Outlook for {next_period}", page_break=True),
+        _lead("One quarter, "
+              + (f"{_spelled(len(shapes))} different shapes." if len(shapes) > 1
+                 else "one direction." if shapes else "no forecast yet.")),
+    ]
+    if up and down:
+        parts.append(_body(
+            f"We expect {next_period} to open firm and end mixed. "
+            f"{_opens(_spelled(len(up)))} of the {_spelled(len(chains))} chains "
+            f"{'carries' if len(up) == 1 else 'carry'} a rise and {_spelled(len(down))} an "
+            f"easing, and the cost pressure that built through the quarter sits in the "
+            f"feedstocks, which have not yet passed all of it on. The chains part company from "
+            f"there."))
+    elif up:
+        parts.append(_body(
+            f"We expect {next_period} to be firmer throughout. Every chain in this edition that "
+            f"carries a forecast carries a rise, which is unusual and means the pressure is in "
+            f"the chain rather than in any one plant."))
+    elif down:
+        parts.append(_body(
+            f"We expect {next_period} to ease. Every chain in this edition that carries a "
+            f"forecast gives back part of the quarter's gain, which usually means capacity "
+            f"landing or an outage ending rather than demand falling away."))
+    else:
+        parts.append(_body(f"We expect {next_period} to hold close to where the quarter ended. "
+                           f"No chain in this edition carries a move of more than a percent."))
+    for chain in chains:
+        parts.append(_h3(_named(chain["material"])))
+        parts.append(_body(_chain_sentence(chain, next_period)))
+    parts.append(_h3("What would change this"))
+    if condition is not None and getattr(condition, "event", ""):
+        parts.append(_body(
+            f"One thing, and it is outside the chemistry. {condition.event} is the swing factor. "
+            f"If it normalises sooner than we expect, every figure above is too high - the "
+            f"feedstocks give back first and the raw materials follow with the usual lag. If it "
+            f"widens instead, the easing we expect does not arrive and the chains keep climbing."))
+    elif signals:
+        parts.append(_body(
+            f"The {_spelled(signals)} signals behind these figures are in the sections above, "
+            f"each with the date it was reported. The ones marked as an indication are the ones "
+            f"to re-read "
+            f"first: they are what a producer or a trade source has stated and we have not yet "
+            f"been able to confirm."))
+    else:
+        parts.append(_body(
+            "Nothing was reported this quarter that the prices above do not already carry. The "
+            "sharpest moves in these markets come from plant outages, energy and freight costs, "
+            "and export swings, and they reach a forecast through the price as they land."))
+    parts.append(_note("An outlook is a reading, not a forecast figure. The numbers it quotes are "
+                       "the forecasts in the sections above; the sentences around them are ours."))
+    return parts
+
+
+# ------------------------------------------------------------------------------- the appendices
+def _appendix_how_to_read(letter: str, **said) -> list[str]:
+    """Appendix A, in the report's own house style. The wording is `how_to_read.blocks`.
+
+    Stefan, 5 December 2026: *"The How to read this report part is not really something to start
+    with. Put this in an Appendix."* It was the first eight pages of the edition; it is now the
+    back of it, and the wording was rewritten with it so that it describes the report being read.
+    """
+    parts = [_h1(f"Appendix {letter}  How to read this report", page_break=True)]
+    for kind, text in how_to_read.blocks(**said):
+        if kind == "h1" or kind == "h2":
+            parts.append(_h3(text))
+        elif kind == "h3":
+            parts.append(_h3(text))
+        elif kind == "lead":
+            parts.append(_lead(text))
+        elif kind == "note":
+            parts.append(_note(text, before=320))
+        elif kind == "bullet":
+            parts.append(_bullet(text))
+        else:
+            parts.append(_body(text))
+    return parts
+
+
+def _appendix_supply_record(letter: str, items, *, period: str) -> list[str]:
+    """The dated evidence behind the introduction's reading of the quarter.
+
+    These are the signals that name no single chemical, so they belong to the whole chain. The
+    reading is in section 1.2, where a reader meets it before the numbers; the record is here,
+    where it can be checked without standing between the reader and the first price. This is where
+    forty repeated signals went: they were printed under every chemical in the edition.
+    """
+    return [
+        _h1(f"Appendix {letter}  The quarter's supply-chain record", page_break=True),
+        _body(f"The {_spelled(len(items))} item{'' if len(items) == 1 else 's'} behind the "
+              f"reading in "
+              f"section 1.2, newest first. Each names no single chemical, which is why it is told "
+              f"once here rather than under each chain: a disruption to freight or to a shared "
+              f"feedstock reaches every market in {period} alike."),
+        *_signal_run(items, compact=True),
+    ]
+
+
+def _appendix_industry(letter: str, items, width: int, *, period: str) -> list[str]:
+    return [
+        _h1(f"Appendix {letter}  Products and technology this quarter", page_break=True),
+        _body(f"{_opens(_spelled(len(items)))} "
+              f"item{'' if len(items) == 1 else 's'} reported in {period} that name "
+              f"no chemical in this edition and do not move a price this quarter, kept because "
+              f"they say where the industry is going. They are listed once, not under each "
+              f"chain."),
+        _table(["Date", "What was reported"],
+               [[mi_report.mi.format_development_date(one),
+                 _p(_run(str(getattr(one, "development", "") or "").rstrip(".") + ".",
+                         size=SMALL), after=0)]
+                for one in items],
+               [int(width * .16), int(width * .84)]),
+    ]
+
+
+def _appendix_coverage(letter: str, coverage: dict, in_this_edition: set[str],
+                       width: int) -> list[str]:
     """"What this report covers": the group that was bought, and every chemical inside it.
 
     Stefan, 4 December 2026: *"I need to have a list of chemicals covered in each group."* A
-    customer reading an edition of eight markets cannot tell whether eight is what they bought.
-    So the group's own materials and their feedstocks are listed, and each one says where it
-    stands. A chemical the customer is entitled to and we do not yet forecast is said plainly
-    rather than left out: it is a fact about the product, and hiding it is how a sample report
-    becomes a complaint.
+    customer reading an edition of six markets cannot tell whether six is what they bought. So the
+    group's own materials and their feedstocks are listed, and each one says where it stands. A
+    chemical the customer is entitled to and we do not yet forecast is said plainly rather than
+    left out: it is a fact about the product, and hiding it is how a sample report becomes a
+    complaint.
 
     Three answers where the edition's builder said which chemicals it reads a price for, two where
-    it did not. "Forecast in this edition" is a market with its own pages above. "Priced, not yet
+    it did not. "Forecast in this edition" is a market with its own section above. "Priced, not yet
     forecast" is a market we read a published price for that has not earned a forecast. "Tracked in
     the chain" is a step we follow for its effect on cost and nobody quotes - a gas, a captive
     intermediate - and calling that one the same thing as TDI is what made the first draft of this
@@ -399,13 +1099,13 @@ def _coverage_section(coverage: dict, in_this_edition: set[str], width: int) -> 
     priced = coverage.get("priced")
     known = priced is not None
     priced = set(priced or ())
-    parts = [_p(_run("What this report covers", size=TITLE, bold=True, color=NAVY), after=40,
-                page_break=True, keep_next=True)]
+    parts = [_h1(f"Appendix {letter}  What this report covers", page_break=True)]
     line = " · ".join(part for part in (name, str(coverage.get("regions") or "")) if part)
     if line:
-        parts.append(_p(_run(line, size=BODY, bold=True, color=BLUE), after=240, rule_bottom=RULE))
+        parts.append(_p(_run(line, size=BODY, bold=True, color=BLUE), after=200,
+                        rule_bottom=RULE))
     if coverage.get("said"):
-        parts.append(_p(_run(str(coverage["said"]))))
+        parts.append(_body(str(coverage["said"])))
 
     def stands(one: str, *, a_material: bool) -> str:
         if one in in_this_edition:
@@ -425,113 +1125,142 @@ def _coverage_section(coverage: dict, in_this_edition: set[str], width: int) -> 
     feeds = sorted(coverage.get("feedstocks") or (),
                    key=lambda one: (one not in in_this_edition and one not in priced, one))
     if not materials:
-        parts.append(_p(_run("This subscription covers the complete tracked catalogue: both foam "
-                             "groups and every other material and feedstock we price. The markets "
-                             "in this edition are the ones that carry a forecast today.")))
+        parts.append(_body("This subscription covers the complete tracked catalogue: both foam "
+                           "groups and every other material and feedstock we price. The chains in "
+                           "this edition are the ones that carry a forecast today."))
         return parts
-    parts.append(_h1("The raw materials"))
+    parts.append(_h3("The raw materials"))
     parts.append(_table(["Material", "Where it stands"], rows(materials, a_material=True),
                         [int(width * .62), int(width * .38)]))
     if feeds:
-        parts.append(_h1("Their feedstocks"))
-        parts.append(_p(_run("Every chemical upstream of the raw materials above, to the top of "
-                             "the chain. These are what move the price of what you buy. The ones "
-                             "that are markets in their own right come first.")))
+        parts.append(_h3("Their feedstocks"))
+        parts.append(_body("Every chemical upstream of the raw materials above, to the top of the "
+                           "chain. These are what move the price of what you buy. The ones that "
+                           "are markets in their own right come first; the one that does most to "
+                           "set each material's cost is the one printed beside it in the edition."))
         parts.append(_table(["Feedstock", "Where it stands"], rows(feeds, a_material=False),
                             [int(width * .62), int(width * .38)]))
-    parts.append(_p(_run(("\"Priced, not yet forecast\" is a market we read a published price for "
-                          "that does not yet hold enough history to be forecast; it joins the "
-                          "edition as soon as it does. \"Tracked in the chain\" is a step we "
-                          "follow for its effect on cost and nobody quotes a price for - a gas, or "
-                          "an intermediate a plant makes and consumes itself. "
-                          if known else "")
-                         + "Everything listed here belongs to this subscription. A market joins "
-                           "the edition as soon as it holds enough price history to be forecast.",
-                         size=SMALL, italic=True, color=GREY), before=160, after=160))
+    parts.append(_note(("\"Priced, not yet forecast\" is a market we read a published price for "
+                        "that does not yet hold enough history to be forecast; it joins the "
+                        "edition as soon as it does. \"Tracked in the chain\" is a step we follow "
+                        "for its effect on cost and nobody quotes a price for - a gas, or an "
+                        "intermediate a plant makes and consumes itself. " if known else "")
+                       + "Everything listed here belongs to this subscription. A market joins the "
+                         "edition as soon as it holds enough price history to be forecast.",
+                       before=160))
     return parts
 
 
-def monitor_docx(entries, *, heading: str, subtitle: str, edition: str, customer: str = "",
+def monitor_docx(chains, *, heading: str, subtitle: str, edition: str, customer: str = "",
                  today: date | None = None, assets: Path = ASSETS,
-                 coverage: dict | None = None) -> bytes:
-    """The Price Monitor: the Forecast page's report for every market in `entries`, in one document.
+                 coverage: dict | None = None, period: str | None = None,
+                 next_period: str | None = None, priced_from: date | None = None,
+                 forecast_until: date | None = None, condition=None, backdrop=(),
+                 industry=(), reading=None) -> bytes:
+    """The Price Monitor edition: one quarter, one chain at a time, in the shape Stefan approved.
 
-    CR-2026-11-26-01, fourth piece. Each entry is what `forecast_docx` takes for one market -
-    `market`, `history`, `forecast`, `currency`, `today_price`, `priced` and an optional `note` -
-    and is drawn by the same body, so a market reads here exactly as it does from the button.
+    CR-2026-11-26-01, fourth piece, reshaped on 5 December 2026. `chains` is what
+    `monitor_chains.chains` builds, with the intelligence attached: for each chain a `material`
+    entry, the `feedstock` entry that does most to set its cost or None, the `intelligence`
+    payload for the material's own market, and the `signals` that name the chain's chemicals.
+    An entry is what `forecast_docx` takes for one market - `market`, `history`, `forecast`,
+    `currency`, `today_price`, `priced` and an optional `note`.
 
-    What is added is the front: whose edition this is, and one table naming every market inside
-    with today's price and the forecast figures its own page carries. No figure is in that table
-    that is not on the market's page.
+    What changed, and why, in Stefan's own order:
 
-    Since 4 December 2026 it is also the other two reports a customer used to be sent separately.
-    Stefan, after the KPX Chemicals meeting: *"Right now there are 3 reports A) How to read the
-    forecast B) Market Intelligence C) Forecast report. If I combine the contents then we are close
-    to a very complete report."* So "How to read this report" stands at the front, written once for
-    the whole edition (`how_to_read`), each market's intelligence follows that market's forecast
-    under the market's own name, and `coverage` closes the edition with every chemical the
-    subscription covers. Each of the three is still its own button on its own page; this is the one
-    document that goes to a customer.
+    * It is a QUARTERLY report, so nothing reaches further than one quarter either way. The
+      prices start at `priced_from` (the quarter's first day by default) and the forecast stops at
+      `forecast_until` (the end of the next quarter). The intelligence is cut the same way by the
+      caller, which is the only thing that has the store open.
+    * It opens with a CONTENTS table carrying page numbers - a Word field, filled in when the
+      document opens, because where a section falls depends on the reader's fonts and printer.
+    * It opens with an INTRODUCTION, not with the explainer. "How to read this report" is
+      Appendix A.
+    * "In this edition" carries the FEEDSTOCKS, one row each under their material, and narrative
+      above the table.
+    * Each chain is then read in five parts in one fixed order: the market intelligence, the raw
+      material's price now, the feedstock's price now, the raw material's forecast, the
+      feedstock's forecast. No nameplate capacity and no capacity pipeline: those stay on the
+      Market Intelligence page, and Appendix A says so.
+    * A short OUTLOOK for the whole of the next quarter closes it.
+
+    The 57-page edition this replaces printed the chain-wide signals under every chemical that
+    carried them - forty of them, three times over. They are read once in section 1.2 and
+    recorded once in Appendix B. `condition`, `backdrop` and `industry` are those chain-wide
+    parts: the supply-chain condition, the dated signals that name no single chemical and move a
+    price, and the ones that name none and do not.
     """
     today = today or date.today()
+    window = price_monitor.edition_window(today)
+    period = period or window["period"]
+    next_period = next_period or window["next_period"]
+    since = priced_from if priced_from is not None else window["priced_from"]
+    until = forecast_until if forecast_until is not None else window["forecast_until"]
     width = _content_width()
-    parts = _title_block(heading, subtitle, today)
-    parts.append(_p(_run(" · ".join(part for part in (edition, customer) if part),
-                         size=BODY, bold=True, color=NAVY), after=200))
-    sections: list[str] = []
+    chains = list(chains)
+    backdrop, industry = list(backdrop or ()), list(industry or ())
+
     charts: dict[str, bytes] = {}
-    overview: list[list[str]] = []
-    told: list[str] = []
-    in_this_edition: set[str] = set()
-    for number, entry in enumerate(entries, 1):
-        name = f"Chart{number}"
-        body, png, said = _forecast_body(
-            entry.get("history"), entry.get("forecast"), currency=entry["currency"],
-            today_price=entry.get("today_price", ""), priced=entry.get("priced", ""),
-            note=entry.get("note", ""), today=today, chart_rel=f"rId{name}",
-            chart_pic=100 + number, numbers_on_a_new_page=False,
-            chart_cm=MONITOR_CHART_CM, chart_pixels=MONITOR_CHART_PIXELS)
-        charts[name] = png
-        line = _market_line(entry["market"])
-        # Each market starts a page under its own name, so a page handed on alone still says
-        # which market it is.
-        sections.append(_p(_run(line, size=TITLE, bold=True, color=NAVY), after=160,
-                           page_break=True, keep_next=True))
-        sections.extend(body)
-        knowledge = _intelligence_section(entry.get("intelligence") or {}, width, today)
-        sections.extend(knowledge)
-        if knowledge:
-            told.append(line)
-        overview.append([line, entry.get("today_price", "") or "-",
-                         " · ".join(f"{label} {value:,.0f}" for label, value in said) or "-"])
-        # Which chemical this market is, so the coverage table can say which of the subscription's
-        # chemicals the edition actually reached. The selector's own label, with the first field as
-        # the fallback: `market` is built chemical-first everywhere it is built.
-        chemical = entry["market"].get("Chemical") or next(iter(entry["market"].values()), "")
-        in_this_edition.add(str(chemical).strip())
-    parts.append(_h1("In this edition"))
-    if overview:
-        parts.append(_table(["Market", "Today", "Forecast"], overview,
-                            [int(width * .40), int(width * .20), int(width * .40)]))
-        knows = (f" {len(told)} of them also carry what is known about supply: the state of the "
-                 "supply chain, who makes the material, the new capacity being built and the "
-                 "dated signals we have collected." if told else "")
-        parts.append(_p(_run(f"{len(overview)} markets. Each has its own page: the price over the "
-                             "last six months, the last three months in figures, and the forecast."
-                             + knows, size=SMALL, italic=True, color=GREY), after=160))
-    else:
-        parts.append(_p(_run("No market in this subscription carries a forecast today.")))
-    parts.extend(_how_to_read_section(has_intelligence=bool(told)))
-    # Short, because the footer carries it on every page beside the page number, and the long one
-    # ran into "Page 4 of 95" with nothing between them.
-    title = f"Price Monitor, {edition}"
+    parts = _cover(heading, subtitle, edition, customer, today, chains, period, next_period)
+    parts.append(_h1("Contents", page_break=True, listed=False))
+    parts.append(contents(width))
+    parts.extend(_introduction(subtitle, period, next_period, since, today, chains, condition,
+                               backdrop, reading))
+    parts.extend(_in_this_edition(chains, width, period=period, next_period=next_period,
+                                  priced_from=since, until=until))
+    number = 2
+    places = _places(chains)
+    for chain in chains:
+        number += 1
+        parts.extend(_chain_block(number, chain, width=width, today=today, period=period,
+                                  next_period=next_period, since=since, until=until,
+                                  charts=charts,
+                                  place=str((chain["material"].get("market") or {})
+                                            .get("Geography") or "").strip()
+                                  if len(places) > 1 else ""))
+    told = sum(len(chain.get("signals") or ()) for chain in chains)
+    parts.extend(_outlook(number + 1, chains, next_period=next_period, condition=condition,
+                          signals=told + len(backdrop)))
+
+    # Every chemical the edition reached, materials and feedstocks alike, so the coverage appendix
+    # can say which of the subscription's chemicals carry a forecast today.
+    in_this_edition = {_named(chain[key]) for chain in chains for key in ("material", "feedstock")
+                       if chain.get(key) is not None}
+    in_this_edition.discard("")
+    # The chain that moves most, for the worked example in Appendix A. A reader learning to read
+    # a forecast learns nothing from "we expect about -1%": the example has to have a decision in
+    # it, and the one chain in the edition with a decision in it is the one that moves.
+    moving = [chain["material"] for chain in chains
+              if _quarter_ahead(chain["material"], until) and _move(chain["material"]) is not None]
+    first = max(moving, key=lambda entry: abs(_move(entry)), default=None)
+    example = None
+    if first is not None:
+        now, last = _latest(first), _quarter_ahead(first, until)[-1]
+        if now is not None:
+            example = {"name": _named(first), "currency": str(first.get("currency") or ""),
+                       "today": now[1], "forecast": last[1], "low": last[2], "high": last[3],
+                       "month": last[0].strftime("%B %Y")}
+    priced_day = next((str(chain["material"].get("priced") or "") for chain in chains), "")
+    letters = iter("ABCDEFGH")
+    closing = _appendix_how_to_read(
+        next(letters), period=period, next_period=next_period, priced=priced_day,
+        has_intelligence=bool(told or backdrop),
+        paired=any(chain.get("feedstock") for chain in chains), example=example)
+    if _recorded(backdrop, reading):
+        closing += _appendix_supply_record(next(letters), backdrop, period=period)
+    if industry:
+        closing += _appendix_industry(next(letters), industry, width, period=period)
     # Which of the subscription's chemicals we read a published price for. It rides on the entries
     # because the gatherer that builds them is the only thing here that has the store open; an
     # edition built without it says "in scope" rather than guessing.
-    said = [entry.get("priced_chemicals") for entry in entries
-            if entry.get("priced_chemicals") is not None]
+    said = [chain[key].get("priced_chemicals") for chain in chains
+            for key in ("material", "feedstock")
+            if chain.get(key) is not None and chain[key].get("priced_chemicals") is not None]
     covers = dict(coverage or {})
     if covers and said:
         covers["priced"] = {str(one).strip() for names in said for one in names}
-    closing = _coverage_section(covers, in_this_edition, width)
-    return _package("".join(parts + sections + closing), title, None, assets, charts=charts)
+    closing += _appendix_coverage(next(letters), covers, in_this_edition, width)
+    # Short, because the footer carries it on every page beside the page number, and the long one
+    # ran into "Page 4 of 26" with nothing between them.
+    title = f"Price Monitor, {edition}"
+    return _package("".join(parts + closing), title, None, assets, charts=charts)

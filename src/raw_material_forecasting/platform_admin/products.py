@@ -444,7 +444,10 @@ def group_coverage(material_group: str, graph=None) -> dict[str, object]:
 # What Direct Access opens, in the deck's words: "Check prices for your selected materials and
 # origin regions. Review forecasts, look back at price history and follow market developments."
 # Price history rides on current_market (`access.PAGE_FEATURES`).
-DIRECT_ACCESS_FEATURES = frozenset({"current_market", "forecast", "market_intelligence"})
+# "reports" since 5 December 2026: the Reports page, where a customer builds the Monitor's own
+# document for the markets their subscription opens (Stefan, 4 December 2026, after KPX).
+DIRECT_ACCESS_FEATURES = frozenset({"current_market", "forecast", "market_intelligence",
+                                    "reports"})
 # "90%+ accuracy through the three-month outlook" (the deck, page 8), and what the trial was given.
 HORIZON_MONTHS = 3
 EVERYTHING = frozenset({"*"})

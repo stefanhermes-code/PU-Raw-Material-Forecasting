@@ -16,6 +16,10 @@ PAGE_FEATURES = {
     "Forecast Performance": "forecast_performance",
     "Delivered Price": "delivered_price",
     "Data & Sources": "data_sources",
+    # The reports a customer builds for themselves (`customer_reports`). The feature key is
+    # the one the Price Monitor has carried since CR-2026-11-26-01; Direct Access now carries
+    # it too, which is what puts this page in front of a customer who can sign in.
+    "Reports": "reports",
 }
 
 

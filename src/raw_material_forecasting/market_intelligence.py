@@ -1034,6 +1034,12 @@ LOGISTICS_WINDOW_DAYS = 45
 MARKET_WINDOW_DAYS = 45
 
 
+# The Impact line that reads the shipping record. Named, because it is the one line that is
+# about the whole chain rather than about the chemical whose page it is on: an edition of the
+# Price Monitor reads it once, in the quarter's backdrop, instead of under every chemical.
+LOGISTICS_LABEL = "Logistics"
+
+
 def logistics_line(developments: list[Development], condition=None,
                    today: date | None = None) -> Horizon | None:
     """What the shipping record says about getting the material here.
@@ -1062,7 +1068,7 @@ def logistics_line(developments: list[Development], condition=None,
     graded = _date_or_none(getattr(condition, "reported", None))
     if graded:
         dates.append(graded)
-    return Horizon("Logistics", headline, body, quiet=False,
+    return Horizon(LOGISTICS_LABEL, headline, body, quiet=False,
                    as_of=max(dates) if dates else None, count=len(recent))
 
 

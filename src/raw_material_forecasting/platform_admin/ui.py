@@ -1660,9 +1660,9 @@ def _make_monitor_issue(service: PlatformAdminService, subscription: Subscriptio
         # page; it is not worth losing to a file that would not open.
         covers = {}
     document = page_reports.monitor_docx(
-        entries, heading="Price Monitor", subtitle=price_monitor.subtitle(subscription),
-        edition=f"{edition} edition", customer=company.name, today=now.date(),
-        coverage=covers)
+        **price_monitor.edition_parts(entries, now.date()), heading="Price Monitor",
+        subtitle=price_monitor.subtitle(subscription), edition=f"{edition} edition",
+        customer=company.name, today=now.date(), coverage=covers)
     if replaces is not None:
         service.repo.update_monitor_issue(replace(replaces, status=price_monitor.REPLACED))
     service.repo.add_monitor_issue(price_monitor.MonitorIssue(

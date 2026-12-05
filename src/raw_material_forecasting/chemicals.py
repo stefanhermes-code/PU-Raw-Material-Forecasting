@@ -118,9 +118,17 @@ def canonical_code(value) -> str:
 # a retired code (`POLYOL`) - and a hand list mapping those onto families would be a second
 # vocabulary to keep in step with this one. `DISPLAY_NAMES` already holds the pairing; this only
 # reads it the other way.
+#
+# The value is folded forward through LEGACY_CODES before it is stored, which matters where two
+# codes share one display name. POLYOL and POLYETHER_POLYOL are both "Polyether Polyol", and until
+# 5 December 2026 this table answered "polyether polyol" with the RETIRED code: `family_of` folds
+# its input through `canonical_code` on the way in and then returned an unfolded code out of this
+# branch, so the one function whose job is to produce a live family code produced a dead one. It
+# showed up pairing a raw material with its feedstock, where POLYOL is not a chemical the route
+# graph has ever heard of. Folding here fixes every name a retired code shares, not just that one.
 _CODE_BY_NAME: dict[str, str] = {}
 for _code, _name in DISPLAY_NAMES.items():
-    _CODE_BY_NAME.setdefault(_name.strip().lower(), _code)
+    _CODE_BY_NAME.setdefault(_name.strip().lower(), LEGACY_CODES.get(_code, _code))
 
 
 def family_of(material) -> str:
