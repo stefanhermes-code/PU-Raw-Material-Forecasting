@@ -71,6 +71,20 @@ def password_rules() -> tuple[str, ...]:
     )
 
 
+def one_time_password() -> str:
+    """A password the application makes for itself, to be emailed and used once.
+
+    Nobody reads this one down a telephone line - it is copied out of an email - so it is random
+    characters and not the three sayable words Platform Admin suggests. Sixteen of them, in fours,
+    from an alphabet without the pairs that get mistaken for each other (0 and O, 1 and l and I).
+    """
+    alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    while True:
+        made = "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(4))
+        if password_complaint(made) is None:
+            return made
+
+
 def is_platform_admin_email(email: str) -> bool:
     return hmac.compare_digest(str(email or "").strip().lower(), PLATFORM_ADMIN_EMAIL)
 

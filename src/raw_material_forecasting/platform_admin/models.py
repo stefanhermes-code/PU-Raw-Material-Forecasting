@@ -470,6 +470,54 @@ class SignIn:
         return self.outcome == SIGN_IN_OK
 
 
+# --- a forgotten password ------------------------------------------------------------------------
+# v2.9. What became of one press of "Forgot your password?" on the sign-in screen.
+#
+# A one-time password was made and the email carrying it was handed to Microsoft.
+RESET_SENT = "SENT"
+# The holder signed in with the one-time password. It has done its job and opens nothing again.
+RESET_USED = "USED"
+# A one-time password was made and the email did NOT go. The one outcome that needs a person.
+RESET_MAIL_FAILED = "MAIL_FAILED"
+# Nobody holds that address. Kept, because a customer mistyping their own address looks like this.
+RESET_UNKNOWN = "UNKNOWN_ADDRESS"
+# A real user who is switched off. Nothing is sent: a lost password is not what keeps them out.
+RESET_USER_OFF = "USER_OFF"
+# A real user who has never been handed a password. Handing over the first one is the Platform
+# Admin's decision (an account is prepared before its first day), so this does not do it for him.
+RESET_NO_PASSWORD_YET = "NO_PASSWORD_YET"
+
+
+@dataclass(frozen=True)
+class PasswordReset:
+    """One request for a one-time password, and the one-time password where one was made.
+
+    The one-time password is kept the way every password is kept: as a salted hash. It lives HERE
+    and not in `UserCredential` until the moment it is used, so that pressing "Forgot your
+    password?" against somebody else's address cannot lock them out - their own password goes on
+    working until the one-time password is actually typed in by whoever received the email.
+    """
+
+    request_id: str
+    email: str
+    outcome: str
+    requested_at: datetime
+    user_id: str = ""
+    company_id: str = ""
+    detail: str = ""
+    password_hash: str = ""
+    password_salt: str = ""
+    password_iterations: int = 0
+    expires_at: datetime | None = None
+    used_at: datetime | None = None
+
+    def opens_at(self, at: datetime) -> bool:
+        """Whether its one-time password could still be used at this moment."""
+        return (self.outcome == RESET_SENT and bool(self.password_hash)
+                and self.used_at is None
+                and self.expires_at is not None and at < self.expires_at)
+
+
 @dataclass(frozen=True)
 class PageView:
     """A signed-in reader opening one of the application's pages.

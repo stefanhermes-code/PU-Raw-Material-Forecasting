@@ -415,7 +415,59 @@ def _render_sign_in(service) -> None:
             else:
                 st.session_state[SIGNED_IN_EMAIL] = normalise_email(email)
                 st.rerun()
+        _render_forgot_password(service)
         st.caption(f"Access is arranged by HTC Global. Write to {PLATFORM_ADMIN_EMAIL}.")
+
+
+FORGOT_PASSWORD_OPEN = "forgot_password_open"
+FORGOT_PASSWORD_SAID = "forgot_password_said"
+
+
+def _render_forgot_password(service) -> None:
+    """The link under the sign-in, and the one field it opens (v2.9).
+
+    Stefan, 7 December 2026: *"User clicks link on his login page"* - and from there nobody does
+    anything by hand: the application makes a one-time password, emails it, and tells him.
+
+    The sentence afterwards is the same whatever the address was, for the reason the sign-in
+    refuses with one sentence. Both names are asked of the package here and not imported at the
+    top of the file: see `said_to_the_customer` for what a new name up there did to the live site.
+    With an older package behind this page there is no link, and the line below it still says who
+    to write to.
+    """
+    ask = getattr(service, "request_password_reset", None)
+    if ask is None:
+        return
+    try:
+        from raw_material_forecasting.platform_admin import password_reset
+    except ImportError:
+        return
+    said = st.session_state.pop(FORGOT_PASSWORD_SAID, None)
+    if said:
+        st.success(said)
+    if not st.session_state.get(FORGOT_PASSWORD_OPEN):
+        if st.button("Forgot your password?", key="forgot_password_link", type="tertiary"):
+            st.session_state[FORGOT_PASSWORD_OPEN] = True
+            st.rerun()
+        return
+    with st.form("application_forgot_password"):
+        st.markdown("**Forgot your password?**")
+        st.caption("Type the email address you sign in with. A one-time password is emailed to "
+                   "it, and you choose your own again when you use it.")
+        address = st.text_input("Email", key="forgot_password_email")
+        send = st.form_submit_button("Email me a one-time password", type="primary",
+                                     width="stretch")
+        back = st.form_submit_button("Back to sign in", width="stretch")
+    if send:
+        if "@" not in str(address or ""):
+            st.error("Type the email address you sign in with.")
+            return
+        ask(address)
+        st.session_state[FORGOT_PASSWORD_SAID] = password_reset.SAID_ON_THE_SCREEN
+    if send or back:
+        st.session_state.pop(FORGOT_PASSWORD_OPEN, None)
+        st.session_state.pop("forgot_password_email", None)
+        st.rerun()
 
 
 def _render_password_change(service, email: str) -> None:
@@ -427,7 +479,8 @@ def _render_password_change(service, email: str) -> None:
     left, _right = st.columns([1.1, 1.9])
     with left:
         st.markdown("### Choose your own password")
-        st.caption("The password you were given has travelled in a message. Replace it to go on.")
+        st.caption("The password you were given or emailed has travelled in a message. Replace "
+                   "it to go on.")
         # The rules, before a password is typed and not only as a refusal after it (Stefan,
         # 27 November 2026). Asked for here and not at the top of the file: see
         # `said_to_the_customer` for what a new name imported up there did to the live site.
@@ -437,7 +490,7 @@ def _render_password_change(service, email: str) -> None:
         except ImportError:
             pass
         with st.form("application_password_change"):
-            current = st.text_input("The password you were given", type="password")
+            current = st.text_input("The password you were given or emailed", type="password")
             chosen = st.text_input("Your new password", type="password")
             confirm = st.text_input("Your new password again", type="password")
             submitted = st.form_submit_button("Save and continue", type="primary", width="stretch")

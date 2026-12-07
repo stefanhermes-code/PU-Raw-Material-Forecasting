@@ -17,6 +17,7 @@ from .models import (
     CompanyEntitlement,
     DeliveryProfile,
     PageView,
+    PasswordReset,
     Recipient,
     SIGN_IN_OK,
     SignIn,
@@ -225,6 +226,24 @@ page_views = Table(
     Column("user_id", String, nullable=False, server_default=""),
     Column("page", String, nullable=False),
     Column("opened_at", DateTime(timezone=True), nullable=False),
+)
+
+# v2.9. One row per press of "Forgot your password?". The one-time password is in here as a hash
+# until it is used; see `PasswordReset` for why it is not written over the user's own.
+password_resets = Table(
+    "pa_password_reset", metadata,
+    Column("request_id", String, primary_key=True),
+    Column("email", String, nullable=False),
+    Column("user_id", String, nullable=False, server_default=""),
+    Column("company_id", String, nullable=False, server_default=""),
+    Column("outcome", String, nullable=False),
+    Column("detail", Text, nullable=False, server_default=""),
+    Column("requested_at", DateTime(timezone=True), nullable=False),
+    Column("password_hash", Text, nullable=False, server_default=""),
+    Column("password_salt", Text, nullable=False, server_default=""),
+    Column("password_iterations", Integer, nullable=False, server_default="0"),
+    Column("expires_at", DateTime(timezone=True)),
+    Column("used_at", DateTime(timezone=True)),
 )
 
 
@@ -760,6 +779,55 @@ class PlatformAdminRepository:
             q = q.where(sign_ins.c.happened_at >= _as_utc(since))
         with self.engine.connect() as conn:
             return int(conn.execute(q).scalar() or 0)
+
+    # --- a forgotten password --------------------------------------------------------------------
+
+    @staticmethod
+    def _password_reset(r) -> PasswordReset:
+        return PasswordReset(
+            request_id=r["request_id"], email=r["email"], outcome=r["outcome"],
+            requested_at=_as_utc(r["requested_at"]), user_id=r["user_id"] or "",
+            company_id=r["company_id"] or "", detail=r["detail"] or "",
+            password_hash=r["password_hash"] or "", password_salt=r["password_salt"] or "",
+            password_iterations=int(r["password_iterations"] or 0),
+            expires_at=_as_utc(r["expires_at"]), used_at=_as_utc(r["used_at"]))
+
+    def add_password_reset(self, record: PasswordReset) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(insert(password_resets).values(
+                request_id=record.request_id, email=normalise_email(record.email),
+                user_id=record.user_id, company_id=record.company_id, outcome=record.outcome,
+                detail=record.detail, requested_at=_as_utc(record.requested_at),
+                password_hash=record.password_hash, password_salt=record.password_salt,
+                password_iterations=record.password_iterations,
+                expires_at=_as_utc(record.expires_at), used_at=_as_utc(record.used_at)))
+
+    def update_password_reset(self, request_id: str, **values) -> None:
+        """Change what became of one request: its outcome, its detail, when it was used."""
+        for name in ("expires_at", "used_at"):
+            if name in values:
+                values[name] = _as_utc(values[name])
+        with self.engine.begin() as conn:
+            conn.execute(update(password_resets)
+                         .where(password_resets.c.request_id == request_id).values(**values))
+
+    def newest_password_reset(self, email: str) -> PasswordReset | None:
+        """The last request made for this address. Only the newest one-time password ever opens."""
+        q = (select(password_resets)
+             .where(password_resets.c.email == normalise_email(email))
+             .order_by(password_resets.c.requested_at.desc(),
+                       password_resets.c.request_id.desc()).limit(1))
+        with self.engine.connect() as conn:
+            r = conn.execute(q).mappings().first()
+        return self._password_reset(r) if r else None
+
+    def list_password_resets(self, *, limit: int = 200) -> list[PasswordReset]:
+        """The newest requests first. A page of them, never the whole table."""
+        q = (select(password_resets)
+             .order_by(password_resets.c.requested_at.desc(),
+                       password_resets.c.request_id.desc()).limit(int(limit)))
+        with self.engine.connect() as conn:
+            return [self._password_reset(r) for r in conn.execute(q).mappings().all()]
 
     def record_page_view(self, record: PageView) -> None:
         # `_as_utc` for the same reason as `record_sign_in` above: the store must never hold a

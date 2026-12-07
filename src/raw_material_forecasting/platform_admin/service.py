@@ -16,6 +16,13 @@ from .models import (
     DeliveryProfile,
     EntitlementScope,
     PageView,
+    PasswordReset,
+    RESET_MAIL_FAILED,
+    RESET_NO_PASSWORD_YET,
+    RESET_SENT,
+    RESET_UNKNOWN,
+    RESET_USED,
+    RESET_USER_OFF,
     Recipient,
     SIGN_IN_BLOCKED,
     SIGN_IN_OK,
@@ -41,6 +48,7 @@ from .auth import (
     hash_password,
     is_platform_admin_email,
     normalise_email,
+    one_time_password,
     password_complaint,
     verify_password,
 )
@@ -615,6 +623,11 @@ class PlatformAdminService:
             new_value={"password_set": True, "must_change": must_change},
             reason=reason,
         )
+        # A one-time password still waiting in somebody's inbox dies here (v2.9): the account has
+        # just been given a password on purpose, and an older email must not be able to undo it.
+        waiting = self.repo.newest_password_reset(user.email)
+        if waiting is not None and waiting.opens_at(self._now()):
+            self.repo.update_password_reset(waiting.request_id, expires_at=self._now())
 
     def password_change_required(self, email: str) -> bool:
         credential = self.repo.get_user_credential(email)
@@ -654,12 +667,18 @@ class PlatformAdminService:
         `must_change` to go on - one bit, set once, saying nothing about since.
         """
         credential = self.repo.get_user_credential(email)
-        if credential is None or not verify_password(
+        opened = credential is not None and verify_password(
             password,
             password_hash=credential.password_hash,
             password_salt=credential.password_salt,
             password_iterations=credential.password_iterations,
-        ):
+        )
+        if not opened and credential is not None:
+            # Not their own password. It may be the one-time password they were emailed (v2.9),
+            # which becomes their password at this moment and has to be replaced before the
+            # application opens - the same road a start password takes.
+            opened = self._one_time_password_opens(credential, password, at=at)
+        if not opened:
             # Which of the two it was, kept for Stefan and never said on the screen.
             self._record_sign_in(
                 email=normalise_email(email), outcome=SIGN_IN_REFUSED, at=at,
@@ -678,6 +697,139 @@ class PlatformAdminService:
         self._record_sign_in(email=credential.email, outcome=SIGN_IN_OK, at=at,
                              user_id=access.user.user_id, company_id=access.company.company_id)
         return access
+
+    # --- a forgotten password --------------------------------------------------------------------
+
+    def request_password_reset(self, email: str, *, at: datetime | None = None) -> None:
+        """Somebody pressed "Forgot your password?" and typed this address.
+
+        Returns nothing and raises nothing, whatever happened: the screen says one sentence for
+        every outcome (`password_reset.SAID_ON_THE_SCREEN`), and the outcome is written down for
+        the Platform Admin. Why each rule is what it is, is in `password_reset`.
+        """
+        from . import password_reset
+
+        try:
+            address = normalise_email(email)
+            if "@" not in address or len(address) > 320:
+                return
+            now = _in_utc(self._now() if at is None else at)
+            last = self.repo.newest_password_reset(address)
+            if last is not None and now - last.requested_at < password_reset.WAIT_BETWEEN:
+                return
+            user = self.repo.find_user_by_email(address)
+            made = dict(request_id=str(uuid4()), email=address, requested_at=now)
+            if user is None:
+                self.repo.add_password_reset(PasswordReset(
+                    **made, outcome=RESET_UNKNOWN, detail="no account with that address"))
+                return
+            made.update(user_id=user.user_id, company_id=user.company_id)
+            if not user.active:
+                request = PasswordReset(**made, outcome=RESET_USER_OFF)
+                self.repo.add_password_reset(request)
+                self._in_the_background(lambda: self._tell_the_admin(request, user))
+                return
+            if self.repo.get_user_credential(address) is None:
+                request = PasswordReset(**made, outcome=RESET_NO_PASSWORD_YET)
+                self.repo.add_password_reset(request)
+                self._in_the_background(lambda: self._tell_the_admin(request, user))
+                return
+            password = one_time_password()
+            digest = hash_password(password)
+            request = PasswordReset(
+                **made, outcome=RESET_SENT, password_hash=digest.password_hash,
+                password_salt=digest.password_salt,
+                password_iterations=digest.password_iterations,
+                expires_at=now + password_reset.VALID_FOR)
+            self.repo.add_password_reset(request)
+            self._in_the_background(lambda: self._email_the_one_time_password(
+                request, user, password))
+        except Exception:  # noqa: BLE001 - the screen says one thing; the reason is for the log
+            log.exception("a password request could not be handled (%s)", email)
+
+    def _email_the_one_time_password(self, request: PasswordReset, user: UserAccess,
+                                     password: str) -> None:
+        """Send it to the user, write down whether it went, then tell the Platform Admin which."""
+        from raw_material_forecasting import mail
+        from . import password_reset
+
+        sent = mail.mailer_for(self.repo).send(
+            [user.email], subject=password_reset.SUBJECT,
+            body=password_reset.body(name=user.name, email=user.email, password=password,
+                                     address=_application_address()),
+            purpose=password_reset.PURPOSE, sent_by="Forgot password",
+            company_id=user.company_id)
+        if sent.status != mail.ACCEPTED:
+            # Nobody holds this one-time password, so it must not be left able to open anything.
+            request = replace(request, outcome=RESET_MAIL_FAILED, detail=sent.error[:500])
+            self.repo.update_password_reset(
+                request.request_id, outcome=request.outcome, detail=request.detail,
+                password_hash="", password_salt="", password_iterations=0)
+        self._tell_the_admin(request, user)
+
+    def _tell_the_admin(self, request: PasswordReset, user: UserAccess) -> None:
+        from raw_material_forecasting import mail
+        from . import password_reset, sign_in_alert
+
+        company = self.repo.get_company(user.company_id) if user.company_id else None
+        who = user.name or user.email
+        company_name = company.name if company else ""
+        mail.mailer_for(self.repo).send(
+            [sign_in_alert.recipient()],
+            subject=password_reset.notice_subject(request, who=who, company=company_name),
+            body=password_reset.notice_body(request, who=who, company=company_name),
+            purpose=password_reset.NOTICE_PURPOSE, sent_by="Forgot password",
+            company_id=user.company_id)
+
+    def _in_the_background(self, work) -> None:
+        """Off the screen's own thread, for the reasons `_alert_about` gives. Inline in a test."""
+        def go() -> None:
+            try:
+                work()
+            except Exception:  # noqa: BLE001 - nobody is waiting for this and nobody may be hurt
+                log.exception("a password request email could not be sent")
+
+        if self._alerts_inline:
+            go()
+            return
+        threading.Thread(target=go, name="password-reset", daemon=True).start()
+
+    def _one_time_password_opens(self, credential: UserCredential, password: str, *,
+                                 at: datetime | None) -> bool:
+        """Whether this is the live one-time password for the account - and if so, spend it.
+
+        Spending it is what makes it the account's password: written into `UserCredential` with
+        `must_change`, so the application stops at "Choose your own password" exactly as it does
+        for a start password, and the password the user had forgotten stops working here.
+        """
+        try:
+            now = _in_utc(self._now() if at is None else at)
+            request = self.repo.newest_password_reset(credential.email)
+            if request is None or not request.opens_at(now):
+                return False
+            if not verify_password(password, password_hash=request.password_hash,
+                                   password_salt=request.password_salt,
+                                   password_iterations=request.password_iterations):
+                return False
+            self.repo.set_user_credential(UserCredential(
+                email=credential.email, user_id=credential.user_id,
+                password_hash=request.password_hash, password_salt=request.password_salt,
+                password_iterations=request.password_iterations,
+                password_set_at=now, must_change=True))
+            self.repo.update_password_reset(request.request_id, outcome=RESET_USED, used_at=now)
+            self._audit(
+                company_id=request.company_id, entity_type="user_auth",
+                entity_id=credential.user_id, action="PASSWORD_RESET", actor="Forgot password",
+                old_value={"password_set": True},
+                new_value={"password_set": True, "must_change": True},
+                reason="One-time password asked for on the sign-in page, and used")
+            return True
+        except Exception:  # noqa: BLE001 - a store that will not answer is a refusal, not a crash
+            log.exception("a one-time password could not be checked (%s)", credential.email)
+            return False
+
+    def list_password_resets(self, *, limit: int = 200) -> list[PasswordReset]:
+        return self.repo.list_password_resets(limit=limit)
 
     # --- what a customer did ---------------------------------------------------------------------
 

@@ -22,6 +22,7 @@ from raw_material_forecasting.platform_admin.access import chemical_allowed
 from raw_material_forecasting.platform_admin.models import (
     is_on,
     ALL_OF_THE_COMPANYS,
+    RESET_SENT,
     SIGN_IN_BLOCKED,
     SIGN_IN_OK,
     CommercialPackage,
@@ -173,7 +174,8 @@ PEOPLE_NAVIGATION = ["Users", "Recipients & Domains"]
 DELIVERY_NAVIGATION = ["Price Monitor", "Profiles", "Schedule", "Send", "History", "Email"]
 CUSTOMER_REPORT_NAVIGATION = ["Period report", "Landed price calculator"]
 # Who is reading right now, every attempt at the two doors, and what has been opened.
-USAGE_NAVIGATION = ["Who is here", "Sign-ins", "Pages opened"]
+# Password requests, added v2.9: every press of "Forgot your password?" and what became of it.
+USAGE_NAVIGATION = ["Who is here", "Sign-ins", "Password requests", "Pages opened"]
 PRICE_NAVIGATION = ["What we hold", "Bring data in"]
 RELATIONSHIP_NAVIGATION = ["The study", "The working behind it"]
 FORECAST_NAVIGATION = ["What is available", "How methods are chosen", "How accurate they have been"]
@@ -2059,6 +2061,52 @@ def _render_sign_ins(service: PlatformAdminService) -> None:
                    "customers who tried to get in and could not.")
 
 
+def _render_password_requests(service: PlatformAdminService) -> None:
+    """Every press of "Forgot your password?", newest first, and what the application did.
+
+    There is nothing to press here on purpose (Stefan, 7 December 2026: "I dont want manual
+    handling"). The application has already made the one-time password and sent it. What this
+    page is for is the request it could NOT handle, which is said first and in a warning.
+    """
+    from raw_material_forecasting.platform_admin import password_reset
+
+    st.subheader("Password requests")
+    st.caption("A user who presses \"Forgot your password?\" on the sign-in page is emailed a "
+               f"one-time password by the application itself. It works once, within "
+               f"{int(password_reset.VALID_FOR.total_seconds() // 3600)} hours, and they choose "
+               "their own when they use it. Their old password keeps working until then. You get "
+               "an email each time.")
+    requests = service.list_password_resets()
+    if not requests:
+        st.info("Nobody has asked for a new password yet.")
+        return
+    names = _company_names(service)
+    now = datetime.now(timezone.utc)
+
+    def what_happened(one) -> str:
+        if one.outcome == RESET_SENT and not one.opens_at(now):
+            return "One-time password emailed, never used"
+        return password_reset.WHAT_HAPPENED.get(one.outcome, one.outcome)
+
+    waiting = [one for one in requests if one.outcome in password_reset.NEEDS_A_PERSON
+               and now - one.requested_at < timedelta(days=7)]
+    if waiting:
+        st.warning(f"{len(waiting)} request(s) in the last 7 days could not be handled "
+                   "automatically. These users are still waiting: "
+                   + ", ".join(sorted({one.email for one in waiting})) + ".")
+    st.dataframe(pd.DataFrame([
+        {
+            "At": one.requested_at,
+            "When": _ago(one.requested_at, now),
+            "Email": one.email,
+            "Company": names.get(one.company_id, one.company_id or "-"),
+            "What happened": what_happened(one),
+            "Used": _ago(one.used_at, now) if one.used_at else "",
+            "Why": one.detail or "",
+        } for one in requests
+    ]), width="stretch", hide_index=True)
+
+
 def _render_pages_opened(service: PlatformAdminService) -> None:
     """What each customer actually looks at, counted in the store rather than listed row by row."""
     st.subheader("Pages opened")
@@ -2376,6 +2424,7 @@ def render_platform_admin(internal_renderers: dict[str, object] | None = None) -
         {
             "Who is here": _render_who_is_here,
             "Sign-ins": _render_sign_ins,
+            "Password requests": _render_password_requests,
             "Pages opened": _render_pages_opened,
         }[_within("Usage area", USAGE_NAVIGATION, "platform_admin_usage_area")](service)
         return
