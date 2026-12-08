@@ -34,12 +34,11 @@ from .models import (
     UserCredential,
     RuntimeAccess,
     PlatformAdminCredential,
-    intersect_scope,
+    ALL_OF_THE_COMPANYS,
     merge_scope,
     scope_contains,
     scope_to_dict,
     switched_off,
-    user_scope_fits,
 )
 from . import products
 from .repository import PlatformAdminRepository
@@ -569,15 +568,23 @@ class PlatformAdminService:
         if not in_contract and not parent.application_access:
             raise self._refused("the company's contract is not active",
                                 self._words_when_nothing_opens(company, at))
-        scope = intersect_scope(parent, user.scope)
+        # A USER FOLLOWS THE SUBSCRIPTION. Stefan, 8 December 2026: *"a SF user needs to follow
+        # the subscription, this choice with a * should not even be possible to make."*
+        #
+        # There were two levels here and the second one earned nothing. A user's own scope could
+        # only narrow the company's, so the only question it ever answered was whether one named
+        # person at a customer should see less than the customer bought - which nobody has ever
+        # wanted, and which cost a form full of fields, a rule about what may be saved, and an
+        # intersection at every sign-in that had to be explained before anyone could say what a
+        # given person sees. What a user sees is what the company holds. One level.
+        scope = parent
         if not scope.application_access:
-            # The company may open the application and this user may not: that is not about dates.
-            theirs = (self._words_when_nothing_opens(company, at)
-                      if not parent.application_access else
-                      "Your account does not include access to this application. "
-                      f"Write to {PLATFORM_ADMIN_EMAIL}.")
             raise self._refused("application access is not included in the active entitlement",
-                                theirs)
+                                self._words_when_nothing_opens(company, at))
+        # One person at a customer is kept out by switching their account off, which is refused at
+        # the top of this function in their own words. It was also possible to leave the account on
+        # and take the application out of their scope, which said something different for the same
+        # situation; there is one way now.
         return RuntimeAccess(company=company, user=user, scope=scope)
 
     # ----------------------------------------------------------------- signing a customer in
@@ -976,12 +983,17 @@ class PlatformAdminService:
         return sorted(newest.values(), key=lambda v: v.opened_at, reverse=True)
 
     def create_user(self, user: UserAccess, *, actor: str, reason: str) -> UserAccess:
+        """Name a person at a customer. They see what the customer holds - see `resolve_user_access`.
+
+        The scope that arrives is REPLACED rather than checked. A user follows the subscription,
+        so there is one answer and this writes it down: a row that said anything else would be a
+        record of a rule the application no longer has.
+        """
         self._who_and_why(actor, reason)
-        # What the company holds today AND what it has bought that has yet to start (v1.2.139):
-        # an account is prepared before its first day, not on it.
-        parent = self.scope_held_or_to_come(user.company_id)
-        if not user_scope_fits(parent, user.scope):
-            raise EntitlementViolation("user scope exceeds the company's effective entitlement")
+        # The company must hold something, today or from a day yet to come (v1.2.139): an account
+        # is prepared before its first day, not on it. This raises where it holds nothing.
+        self.scope_held_or_to_come(user.company_id)
+        user = replace(user, scope=ALL_OF_THE_COMPANYS)
         old = self.repo.get_user(user.user_id)
         self.repo.upsert_user(user)
         self._audit(

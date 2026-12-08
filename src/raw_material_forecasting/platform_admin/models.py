@@ -161,40 +161,9 @@ def scope_contains(parent: EntitlementScope, child: EntitlementScope) -> bool:
     return all(_dimension_contains(p, c) for p, c in dimensions)
 
 
-def user_scope_fits(company: EntitlementScope, user: EntitlementScope) -> bool:
-    """Whether a user's scope may be saved under this company. `*` on a user means "all of ours".
-
-    `scope_contains` refuses a `*` wherever the company's own scope is a list, and until
-    v1.2.133 that was the rule for a user too. It could not survive a company whose scope is
-    worked out from a product: Flexible Foam names four materials and thirty-five feedstocks by
-    code, the user form offers none of those codes, and `*` - the one way left to say "whatever
-    they bought" - was refused. A user of a product customer could not have been created at all.
-
-    A user's `*` cannot widen anything. What a user sees is `intersect_scope(company, user)`,
-    worked out at every sign-in, and `*` there takes the company's side. So `*` is allowed, and a
-    scope that NAMES something the company does not hold - a chemical, a market, a forecast
-    horizon longer than the company's - is refused exactly as before. The one scope that carries
-    a horizon it does not mean is `ALL_OF_THE_COMPANYS`, whose number stands for "the company's"
-    and is cut to it at sign-in.
-    """
-    if user.application_access and not company.application_access:
-        return False
-    if user != ALL_OF_THE_COMPANYS and user.forecast_horizon_months > company.forecast_horizon_months:
-        return False
-    dimensions = (
-        (company.features, user.features),
-        (company.chemicals, user.chemicals),
-        (company.geographies, user.geographies),
-        (company.incoterms, user.incoterms),
-        (company.packaging, user.packaging),
-        (company.report_formats, user.report_formats),
-        (company.delivery_frequencies, user.delivery_frequencies),
-        (company.delivery_channels, user.delivery_channels),
-    )
-    return all("*" in u or _dimension_contains(c, u) for c, u in dimensions)
-
-
-# The scope of a user who is to see whatever their company holds. See `user_scope_fits`.
+# The scope of a user who is to see whatever their company holds, which since v2.13 is
+# every user: `service.resolve_user_access` gives them the company's own scope and
+# `create_user` writes this on the row, so nothing in the store says otherwise.
 ALL_OF_THE_COMPANYS = EntitlementScope(
     application_access=True, features=frozenset({"*"}), chemicals=frozenset({"*"}),
     geographies=frozenset({"*"}), incoterms=frozenset({"*"}), packaging=frozenset({"*"}),

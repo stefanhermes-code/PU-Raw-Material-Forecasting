@@ -1056,13 +1056,15 @@ def _user_kind(service: PlatformAdminService, company_id: str) -> RecordKind:
         noun="user",
         id_of=lambda u: u.user_id,
         name_of=lambda u: f"{u.email} ({u.role})",
+        # No scope columns. A user follows the subscription (v2.13), so a column for it would be
+        # the same words on every row and a way to write something the application would ignore.
         to_row=lambda u: {"user_id": u.user_id, "email": u.email, "role": u.role,
-                          "active": u.active, **scope_cells(u.scope)},
+                          "active": u.active},
         from_row=lambda row: UserAccess(
             required(row.get("user_id"), "user_id"), company_id,
             required(row.get("email"), "email"),
             (read_text(row.get("role")) or ROLE_OPTIONS[0]).upper(),
-            scope_from_cells(row), read_flag(row.get("active")),
+            ALL_OF_THE_COMPANYS, read_flag(row.get("active")),
         ),
         save=lambda record, actor, reason: service.create_user(
             record, actor=actor, reason=reason),
@@ -1085,20 +1087,13 @@ def _render_users(service: PlatformAdminService) -> None:
 
     def form(editing: UserAccess | None) -> None:
         mark = form_mark(editing.user_id if editing else None)
-        # Outside the form, so that ticking it acts at once: the scope fields are drawn only when
-        # it is unticked. Inside the form it sat ticked above an unticked "Application access" and
-        # eight empty lists, which read as a user who sees everything and may open nothing (seen
-        # on the live site, 26 November 2026).
+        # No scope on this form. Stefan, 8 December 2026: *"a SF user needs to follow the
+        # subscription, this choice with a * should not even be possible to make."*
         #
-        # v1.2.133. A customer who bought a product holds its materials and their feedstocks by
-        # code, and the scope fields offer no feedstock: ticked, the user is given whatever the
-        # company holds, today and after any change to it.
-        everything = st.checkbox(
-            "Sees everything the company holds", key=f"user_all_{mark}",
-            value=editing.scope == ALL_OF_THE_COMPANYS if editing else True,
-            help="The usual choice. The user sees what the company's products and "
-                 "entitlements open, no more, and follows them when they change. Untick to "
-                 "give this user less: the fields to choose from then appear in the form.")
+        # It was a checkbox over eight list fields, and the only thing it could do was give one
+        # named person LESS than their company had bought. Nobody has ever asked for that, and the
+        # price of offering it was a second scope to reason about every time a question came up
+        # about what somebody sees. A user sees what the company holds.
         with st.form(f"user_form_{mark}"):
             user_id = st.text_input(
                 "User ID", value=editing.user_id if editing else f"user-{uuid4().hex[:8]}",
@@ -1112,13 +1107,12 @@ def _render_users(service: PlatformAdminService) -> None:
                 index=ROLE_OPTIONS.index(editing.role) if editing and editing.role in ROLE_OPTIONS else 0)
             active = st.checkbox("Active", value=editing.active if editing else True,
                                  key=f"user_active_{mark}")
-            scope = (ALL_OF_THE_COMPANYS if everything else
-                     _scope_editor(f"user_{mark}", editing.scope if editing else None))
+            st.caption("This user sees what the company holds, and follows it when it changes.")
             actor, reason = _reason_fields(f"user_{mark}")
             if st.form_submit_button("Save changes" if editing else "Create user", type="primary"):
                 _safe_action(lambda: service.create_user(
                     UserAccess((editing.user_id if editing else user_id).strip(), company_id,
-                               email.strip(), role, scope, active, name.strip()),
+                               email.strip(), role, ALL_OF_THE_COMPANYS, active, name.strip()),
                     actor=actor, reason=reason
                 ))
 
@@ -1133,8 +1127,7 @@ def _render_users(service: PlatformAdminService) -> None:
                     "Name": u.name or "-", "User ID": u.user_id, "Email": u.email,
                     "Role": u.role, "Active": u.active,
                     "Password": _password_state(service, u.email),
-                    "Last signed in": _ago(last_in.get(normalise_email(u.email)), now),
-                    "Scope": scope_to_dict(u.scope)},
+                    "Last signed in": _ago(last_in.get(normalise_email(u.email)), now)},
                 # The password belongs to the user whose row was clicked. It had a dropdown of its
                 # own under the list: a second chooser, which could be on a different user from
                 # the form above it.
