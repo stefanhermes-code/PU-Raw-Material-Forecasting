@@ -531,8 +531,11 @@ def _recorded(backdrop: list, reading=None) -> bool:
 def _introduction(subtitle: str, period: str, next_period: str, priced_from: date | None,
                   today: date, chains: list[dict], condition, backdrop: list,
                   reading=None) -> list[str]:
-    materials = _listed([_named(chain["material"]) for chain in chains]) or "no market"
-    feeds = [_mid(_named(chain["feedstock"])) for chain in chains if chain.get("feedstock")]
+    # Named once each. An edition carrying a chemical on two sets of terms used to read "it
+    # covers Adipic Acid, Adipic Acid, Diethylene Glycol, Diethylene Glycol": the sentence says
+    # WHICH CHEMICALS are in the edition, and that is each of them once.
+    materials = _listed(_once([_named(chain["material"]) for chain in chains])) or "no market"
+    feeds = _once([_mid(_named(chain["feedstock"])) for chain in chains if chain.get("feedstock")])
     parts = [
         _h1("1  Introduction", page_break=True),
         _body(f"This is the {period} edition of the HTC Global Price Monitor for {subtitle}. It "
@@ -620,6 +623,15 @@ def _spelled(count: int) -> str:
     return _SPELLED[count] if 0 <= count < len(_SPELLED) else f"{count:,}"
 
 
+def _once(names: list[str]) -> list[str]:
+    """The names, each the first time it appears and not again."""
+    out: list[str] = []
+    for name in names:
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
 def _listed(names: list[str]) -> str:
     """Names in a sentence: "A", "A and B", "A, B and C"."""
     names = [one for one in names if one]
@@ -650,6 +662,38 @@ def _places(chains: list[dict]) -> list[str]:
     return out
 
 
+def _place_of(entry: dict) -> str:
+    return str((entry.get("market") or {}).get("Geography") or "").strip()
+
+
+def _terms(entry: dict) -> str:
+    """What tells two markets of the same chemical in the same place apart.
+
+    Adipic Acid in Europe is quoted CIF and quoted FOB, and in this edition that is USD 1,963 and
+    USD 3,067 - two different prices for what a heading called the same thing. Everything the
+    market carries beyond the chemical and the geography is what says which is which, so that is
+    what gets appended; today that is the incoterm.
+    """
+    market = entry.get("market") or {}
+    return " · ".join(str(value).strip() for key, value in market.items()
+                      if key not in ("Chemical", "Geography") and str(value or "").strip())
+
+
+def _told_apart(chains: list[dict]) -> set[tuple[str, str]]:
+    """The (chemical, place) pairs an edition carries more than once.
+
+    Stefan, 8 December 2026, reading the contents page of his own December edition: two entries
+    reading "Adipic Acid - Europe", on different pages, and nothing on the page to say which one
+    he wanted. A name a reader cannot look up is a name that is wrong, so where a pair comes up
+    twice both of them carry their terms - and where it comes up once, nothing changes.
+    """
+    seen: dict[tuple[str, str], int] = {}
+    for chain in chains:
+        key = (_named(chain["material"]), _place_of(chain["material"]))
+        seen[key] = seen.get(key, 0) + 1
+    return {key for key, times in seen.items() if times > 1}
+
+
 def _in_this_edition(chains: list[dict], width: int, *, period: str, next_period: str,
                      priced_from: date | None, until: date | None) -> list[str]:
     """One table of every chemical in the edition, the feedstock indented under its material.
@@ -666,6 +710,7 @@ def _in_this_edition(chains: list[dict], width: int, *, period: str, next_period
     than one; nothing is called out where no chain qualifies.
     """
     rows: list[list[str]] = []
+    told_apart = _told_apart(chains)
     for chain in chains:
         for entry, is_material in ((chain["material"], True), (chain.get("feedstock"), False)):
             if entry is None:
@@ -678,8 +723,13 @@ def _in_this_edition(chains: list[dict], width: int, *, period: str, next_period
             name = _named(entry)
             place = (str((entry.get("market") or {}).get("Geography") or "").strip()
                      if len(_places(chains)) > 1 else "")
+            # The same two markets the chain headings have to tell apart: a table that lists
+            # "Adipic Acid - Europe" twice, with two different prices, has not said what either
+            # row is.
+            said = place + (f"  \u00b7  {_terms(entry)}"
+                            if is_material and (name, _place_of(entry)) in told_apart else "")
             label = (_p(_run(name, bold=True, color=NAVY)
-                        + (_run(f"  \u00b7  {place}", size=SMALL, color=GREY) if place else ""),
+                        + (_run(f"  \u00b7  {said}", size=SMALL, color=GREY) if said else ""),
                         after=0) if is_material
                      else _p(_run(f"      from {_mid(name)}", size=SMALL, color=GREY), after=0))
             rows.append([label,
@@ -827,7 +877,7 @@ def _forecast_price(number: str, entry: dict, *, width: int, until: date | None,
 
 def _chain_block(number: int, chain: dict, *, width: int, today: date, period: str,
                  next_period: str, since: date | None, until: date | None,
-                 charts: dict[str, bytes], place: str = "") -> list[str]:
+                 charts: dict[str, bytes], place: str = "", terms: str = "") -> list[str]:
     """One chain: the intelligence behind it, then the four prices, in Stefan's order.
 
     1 market intelligence, 2 the raw material's price now, 3 the feedstock's price now, 4 the raw
@@ -839,7 +889,8 @@ def _chain_block(number: int, chain: dict, *, width: int, today: date, period: s
     material, feedstock = chain["material"], chain.get("feedstock")
     name = _named(material)
     titled = monitor_chains.chain_title(chain) or name
-    parts = [_h1(f"{number}  {titled}" + (f" \u00b7 {place}" if place else ""), page_break=True)]
+    parts = [_h1(f"{number}  {titled}" + (f" \u00b7 {place}" if place else "")
+                 + (f" \u00b7 {terms}" if terms else ""), page_break=True)]
     route = str(chain.get("route") or "")
     if route:
         parts.append(_lead(route))
@@ -1210,14 +1261,16 @@ def monitor_docx(chains, *, heading: str, subtitle: str, edition: str, customer:
                                   priced_from=since, until=until))
     number = 2
     places = _places(chains)
+    twice = _told_apart(chains)
     for chain in chains:
         number += 1
+        material = chain["material"]
         parts.extend(_chain_block(number, chain, width=width, today=today, period=period,
                                   next_period=next_period, since=since, until=until,
                                   charts=charts,
-                                  place=str((chain["material"].get("market") or {})
-                                            .get("Geography") or "").strip()
-                                  if len(places) > 1 else ""))
+                                  place=_place_of(material) if len(places) > 1 else "",
+                                  terms=_terms(material)
+                                  if (_named(material), _place_of(material)) in twice else ""))
     told = sum(len(chain.get("signals") or ()) for chain in chains)
     parts.extend(_outlook(number + 1, chains, next_period=next_period, condition=condition,
                           signals=told + len(backdrop)))
