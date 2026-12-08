@@ -8176,18 +8176,23 @@ def render_customer_reports(runtime_access: RuntimeAccess | None) -> None:
     held = customer_reports.by_group_name(customer_reports.held(
         _customer_subscriptions(runtime_access), datetime.now(timezone.utc)))
 
-    # A report that was ALREADY in hand when this run began goes FIRST: it is what the reader came
-    # for, and it was sitting under the controls for building another one.
-    handed_over = _render_the_built_report(first=True)
+    # The report goes at the TOP of the page - it is what the reader came for, and it used to sit
+    # under the controls for building another one. But it is WRITTEN there last: a build takes
+    # minutes, and the top of the page is drawn before it starts. A container holds the place and
+    # is filled when the run has finished building, so the run that builds a report is the run
+    # that hands it over, and it is handed over above the machinery rather than below it.
+    #
+    # Stefan, 8 December 2026: *"The testing did not deliver a report in SF... and also not in
+    # Demo Company."* The quarterly editions were built and kept - the store has them - and the
+    # screen went on showing the edition from that morning, because the only block that could
+    # draw one had already been drawn before the build began, and the block below it was skipped
+    # whenever a report was already in hand. Which, now that a report is kept, it always is.
+    waiting = st.container()
     _render_standard_edition(scope, held, customer, runtime_access)
     st.divider()
     _render_report_to_order(scope, customer, runtime_access)
-    # And a report built BY THIS RUN goes last, because the run that builds one is the run that
-    # hands it over. It cannot be drawn at the top: the top was drawn minutes before the build
-    # finished. It used to be reached by rerunning instead, which meant the document was built in
-    # one run and offered in another - and the second run is the one that may never come.
-    if not handed_over:
-        _render_the_built_report()
+    with waiting:
+        _render_the_built_report(first=True)
 
 
 def _platform_admin_internal_renderers() -> dict[str, object]:
