@@ -7815,6 +7815,13 @@ def _monitor_intelligence(chemical: str, geography: str, feed, routes, scope) ->
 
 
 # -------------------------------------------------------------- the reports a customer builds
+# What a reader is told before they press, in one place because both halves owe them the same two
+# facts: this takes minutes, and it is kept when it is done. The second is what makes the first
+# bearable - before 7 December the document lived in the session and leaving the page lost it.
+WHAT_A_BUILD_COSTS = ("Each market asks the engine for its own forecast, so this takes a few "
+                      "minutes. You can leave this page while it runs: the finished report is "
+                      "kept for you and is waiting here when you come back.")
+
 # What the Reports page remembers between the build and the download. Streamlit runs the script
 # again on every click, so a document computed inside `st.download_button(data=...)` would be
 # built again - eleven minutes, for a large edition - every time the reader touched anything on
@@ -7887,28 +7894,77 @@ def _keep_the_report(document: bytes, markets: int, *, file_name: str, line: str
     email = _signed_in_email()
     if not email:
         return
+    company = runtime_access.company.company_id if runtime_access else ""
+    user_id = runtime_access.user.user_id if runtime_access else ""
+    # The document itself, into the store, before anything else. A build is minutes of work and
+    # this is the only copy of what it produced; the usage row below is bookkeeping, and the page
+    # redrawing is a hope about a browser still being there.
+    try:
+        service = build_platform_admin_service()
+        service.repo.keep_customer_report(
+            customer_reports.built_now(email=email, company_id=company, user_id=user_id,
+                                       kind=what, line=line, file_name=file_name,
+                                       markets=markets, size_bytes=len(document)),
+            document)
+    except Exception:  # noqa: BLE001 - a store that refuses must not swallow the report as well
+        logging.getLogger(__name__).exception("a report a customer built could not be kept")
     try:
         build_platform_admin_service().record_page_view(
-            email=email, page=what,
-            company_id=runtime_access.company.company_id if runtime_access else "",
-            user_id=runtime_access.user.user_id if runtime_access else "")
+            email=email, page=what, company_id=company, user_id=user_id)
     except Exception:  # noqa: BLE001 - a usage row never decides whether a report is handed over
         logging.getLogger(__name__).exception("a report a customer built could not be recorded")
 
 
+def _report_waiting_in_the_store() -> dict | None:
+    """The report this reader last built, when this session was not the one that built it.
+
+    Read once per session: the row that says a report exists is small and is asked for on every
+    draw, and the document behind it is asked for here, once, and then kept in the session the way
+    a freshly built one is.
+    """
+    email = _signed_in_email()
+    if not email:
+        return None
+    try:
+        service = build_platform_admin_service()
+        waiting = service.repo.newest_customer_report(email)
+        if waiting is None:
+            return None
+        document = service.repo.customer_report_content(waiting.report_id)
+    except Exception:  # noqa: BLE001 - the page is worth drawing without it
+        logging.getLogger(__name__).exception("the report waiting for a reader could not be read")
+        return None
+    if not document:
+        return None
+    held = {"document": document, "file_name": waiting.file_name, "markets": waiting.markets,
+            "line": waiting.line, "made": customer_reports.waiting_since(waiting)}
+    st.session_state[REPORT_READY] = held
+    return held
+
+
 def _render_the_built_report() -> None:
-    """The download button for whatever was built last, and nothing at all where nothing was."""
+    """The download for whatever this reader last built, and nothing where nothing was built.
+
+    Stefan, 7 December 2026: the build finished and he never saw it. It was held in the session
+    and nowhere else, so the eighteen minutes it took were eighteen minutes in which a closed tab,
+    a sleeping laptop or a dropped socket threw the finished document away. It is kept in the store
+    now, so this draws it whether or not this session is the one that asked for it.
+    """
     ready = st.session_state.get(REPORT_READY)
     if not isinstance(ready, dict) or not ready.get("document"):
+        ready = _report_waiting_in_the_store()
+    if not ready:
         return
+    st.divider()
     count = int(ready.get("markets") or 0)
+    made = str(ready.get("made") or "")
     st.success(f"{ready.get('line') or 'Your report'} is ready: {count} "
                f"market{'' if count == 1 else 's'}, "
-               f"{len(ready['document']) / 1_000_000:.1f} MB.")
+               f"{len(ready['document']) / 1_000_000:.1f} MB"
+               f"{f', {made}' if made else ''}.")
     st.download_button("Download the report (Word)", data=ready["document"],
                        file_name=str(ready.get("file_name") or "Price_Monitor.docx"),
                        mime=price_monitor.DOCX, key="customer_report_download", type="primary")
-    st.divider()
 
 
 def _render_standard_edition(scope, held: dict, customer: str,
@@ -7933,7 +7989,8 @@ def _render_standard_edition(scope, held: dict, customer: str,
     subscription = held[chosen]
     code = dict(customer_reports.CADENCES)[cadence]
     edition = customer_reports.edition_name(subscription, code, date.today())
-    st.caption(f"The {edition} edition for {price_monitor.subtitle(subscription)}.")
+    st.caption(f"The {edition} edition for {price_monitor.subtitle(subscription)}. "
+               f"{WHAT_A_BUILD_COSTS}")
     if not st.button(f"Build the {edition} edition", type="primary",
                      key="customer_report_build_standard"):
         return
@@ -7954,7 +8011,6 @@ def _render_standard_edition(scope, held: dict, customer: str,
             customer or chosen, customer_reports.as_cadence(subscription, code), edition),
         line=f"The {edition} edition for {chosen}",
         what=customer_reports.STANDARD_EDITION, runtime_access=runtime_access)
-    st.rerun()
 
 
 def _render_report_to_order(scope, customer: str, runtime_access: RuntimeAccess | None) -> None:
@@ -7985,8 +8041,8 @@ def _render_report_to_order(scope, customer: str, runtime_access: RuntimeAccess 
                                         key="customer_report_geographies")
     keep = customer_reports.chosen_markets(said.values(), chosen_chemicals, chosen_geographies)
     wanted = {store for store, shown in said.items() if shown in keep}
-    st.caption(f"{len(wanted)} market{'' if len(wanted) == 1 else 's'} chosen. Each one asks the "
-               f"engine for its own forecast, so a wide choice takes a few minutes.")
+    st.caption(f"{len(wanted)} market{'' if len(wanted) == 1 else 's'} chosen. "
+               f"{WHAT_A_BUILD_COSTS}")
     if not wanted:
         return
     if not st.button("Build this report", type="primary", key="customer_report_build_chosen"):
@@ -8003,7 +8059,6 @@ def _render_report_to_order(scope, customer: str, runtime_access: RuntimeAccess 
         file_name=customer_reports.to_order_file_name(customer, date.today()),
         line="The report you asked for", what=customer_reports.BUILT_TO_ORDER,
         runtime_access=runtime_access)
-    st.rerun()
 
 
 def render_customer_reports(runtime_access: RuntimeAccess | None) -> None:
@@ -8036,10 +8091,13 @@ def render_customer_reports(runtime_access: RuntimeAccess | None) -> None:
     held = customer_reports.by_group_name(customer_reports.held(
         _customer_subscriptions(runtime_access), datetime.now(timezone.utc)))
 
-    _render_the_built_report()
     _render_standard_edition(scope, held, customer, runtime_access)
     st.divider()
     _render_report_to_order(scope, customer, runtime_access)
+    # Last, and no `st.rerun()` above it: the run that builds a report is the run that hands it
+    # over. It used to be drawn first and reached by rerunning, which meant the document was built
+    # in one run and offered in another - and the second run is the one that may never come.
+    _render_the_built_report()
 
 
 def _platform_admin_internal_renderers() -> dict[str, object]:

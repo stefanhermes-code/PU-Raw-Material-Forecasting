@@ -25,9 +25,10 @@ a usage row, so the Usage page shows what a customer pulled and when.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterable
-from dataclasses import replace
-from datetime import date, datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timezone
 
 from . import price_monitor
 from .platform_admin import products
@@ -49,6 +50,66 @@ STANDARD_EDITION = "Reports: standard edition"
 # The two standard editions, in the price list's own words.
 CADENCES: tuple[tuple[str, str], ...] = (("Monthly", products.MONTHLY),
                                          ("Quarterly", products.QUARTERLY))
+
+
+@dataclass(frozen=True)
+class Built:
+    """One report a customer built, as the store keeps it. The document is held beside it.
+
+    A build walks every market the subscription opens and asks the engine for each one's forecast,
+    which is minutes of work, not seconds. What it produces therefore outlives the session that
+    asked for it: this is what the page shows a reader coming back to a report that was already
+    made, and `made_at` is why it can say when.
+    """
+    report_id: str
+    company_id: str
+    user_id: str
+    email: str
+    kind: str
+    line: str
+    file_name: str
+    markets: int
+    size_bytes: int
+    made_at: datetime
+
+    @property
+    def megabytes(self) -> float:
+        return self.size_bytes / 1_000_000
+
+
+def built_now(*, email: str, company_id: str, user_id: str, kind: str, line: str, file_name: str,
+              markets: int, size_bytes: int, at: datetime | None = None) -> Built:
+    """A `Built` for a document just finished, with an id of its own."""
+    return Built(f"rep-{uuid.uuid4().hex[:12]}", company_id, user_id, email, kind, line,
+                 file_name, int(markets), int(size_bytes), at or datetime.now(timezone.utc))
+
+
+def waiting_since(report: Built, now: datetime | None = None) -> str:
+    """How a reader is told when the report they are being offered was made.
+
+    A standard edition is a statement about a month or a quarter, so one built this morning is the
+    same document this afternoon. It is not the same document next month, and a reader who is
+    handed one without being told when it was made has no way of knowing which they have.
+
+    Said as time passed rather than as a clock reading. The store keeps UTC and the deployment runs
+    in UTC; a customer in Bangkok reading "built at 01:28" about something they asked for over
+    breakfast would be right to distrust the whole document. How long ago is true everywhere.
+    """
+    at = report.made_at
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    minutes = int(((now or datetime.now(timezone.utc)) - at).total_seconds() // 60)
+    if minutes < 2:
+        return "built just now"
+    if minutes < 60:
+        return f"built {minutes} minutes ago"
+    hours = minutes // 60
+    if hours < 24:
+        return f"built {hours} hour{'' if hours == 1 else 's'} ago"
+    days = hours // 24
+    if days == 1:
+        return "built yesterday"
+    return f"built on {at:%d %B}"
 
 
 def alphabetical(names: Iterable[str]) -> list[str]:

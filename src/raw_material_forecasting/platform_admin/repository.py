@@ -127,6 +127,35 @@ monitor_issues = Table(
     Column("note", Text, nullable=False, default=""),
     Column("content", LargeBinary, nullable=False),
 )
+# What a customer built for themselves on the Reports page, kept for the same reason the editions
+# above are: the document is the only copy there is, and the disk it would otherwise sit on is
+# emptied whenever the host restarts the live site.
+#
+# Stefan, 7 December 2026, as Sheela Foam's user: the build finished at 11:56 - the usage row says
+# so - and he never saw it. A standard edition walks thirty-seven markets and asks the engine for
+# each one's forecast; that took eighteen minutes here, and on the live site the engine is a thread
+# inside the same process. Eighteen minutes is long enough to close a tab, let a laptop sleep or
+# lose a socket, and the finished document lived in `st.session_state` - which goes with the
+# session. So it is written here the moment it is built, and the page looks here when its own
+# session holds nothing.
+#
+# This is NOT the Monitor's issue register. That register is the record of what HTC SENT a Monitor
+# customer, and a customer helping themselves has no place in it (see customer_reports). It is one
+# row per build, and the newest one per reader is the only one the page asks for.
+customer_built_reports = Table(
+    "pa_customer_report", metadata,
+    Column("report_id", String, primary_key=True),
+    Column("company_id", String, nullable=False),
+    Column("user_id", String, nullable=False, default=""),
+    Column("email", String, nullable=False),
+    Column("kind", String, nullable=False),
+    Column("line", Text, nullable=False),
+    Column("file_name", String, nullable=False),
+    Column("markets", Integer, nullable=False),
+    Column("size_bytes", Integer, nullable=False),
+    Column("made_at", DateTime(timezone=True), nullable=False),
+    Column("content", LargeBinary, nullable=False),
+)
 users = Table(
     "pa_user", metadata,
     Column("user_id", String, primary_key=True),
@@ -514,6 +543,52 @@ class PlatformAdminRepository:
         with self.engine.connect() as conn:
             row = conn.execute(select(monitor_issues.c.content)
                                .where(monitor_issues.c.issue_id == issue_id)).first()
+        return bytes(row[0]) if row else None
+
+    def keep_customer_report(self, report, content: bytes) -> None:
+        """Write down one report a customer built, with its document. A `customer_reports.Built`.
+
+        The reader's older builds go with it: one reader has one report waiting, and a row per
+        press would hold a megabyte and a half each in a store whose traffic allowance is shared
+        by eight projects.
+        """
+        with self.engine.begin() as conn:
+            conn.execute(delete(customer_built_reports)
+                         .where(customer_built_reports.c.email == normalise_email(report.email)))
+            conn.execute(insert(customer_built_reports).values(
+                report_id=report.report_id, company_id=report.company_id,
+                user_id=report.user_id or "", email=normalise_email(report.email),
+                kind=report.kind, line=report.line, file_name=report.file_name,
+                markets=int(report.markets), size_bytes=int(report.size_bytes),
+                made_at=report.made_at, content=content))
+
+    def newest_customer_report(self, email: str):
+        """The report waiting for one reader, WITHOUT its document, or nothing.
+
+        Drawn on every visit to the Reports page, so it never pulls the bytes: the page asks for
+        those once, when it has a reader to hand them to.
+        """
+        from raw_material_forecasting.customer_reports import Built
+
+        columns = [customer_built_reports.c[name] for name in
+                   ("report_id", "company_id", "user_id", "email", "kind", "line", "file_name",
+                    "markets", "size_bytes", "made_at")]
+        with self.engine.connect() as conn:
+            row = conn.execute(select(*columns)
+                               .where(customer_built_reports.c.email == normalise_email(email))
+                               .order_by(customer_built_reports.c.made_at.desc())
+                               .limit(1)).mappings().first()
+        if row is None:
+            return None
+        return Built(row["report_id"], row["company_id"], row["user_id"] or "", row["email"],
+                     row["kind"], row["line"], row["file_name"], int(row["markets"]),
+                     int(row["size_bytes"]), _as_utc(row["made_at"]))
+
+    def customer_report_content(self, report_id: str) -> bytes | None:
+        """One built report's document, asked for when a reader is there to download it."""
+        with self.engine.connect() as conn:
+            row = conn.execute(select(customer_built_reports.c.content)
+                               .where(customer_built_reports.c.report_id == report_id)).first()
         return bytes(row[0]) if row else None
 
     def add_mail(self, mail) -> None:
