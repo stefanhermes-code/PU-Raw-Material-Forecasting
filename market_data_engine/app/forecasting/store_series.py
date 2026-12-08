@@ -211,7 +211,10 @@ def available_from(session, point):
 
 def _with_the_chain(session, identity_id: str, rows: list[dict], session_factory,
                     *, all_versions: bool = False) -> list[dict]:
-    """`rows`, with the published Europe series in front of them where there is one.
+    """`rows`, with the months around them that this market does not hold itself.
+
+    In front: the published Europe series, or the market's own earlier record. Behind: the months
+    since its own last print, carried from a market in the same place that is still being priced.
 
     Returns `rows` unchanged for every market that is not one of the three European chemicals with a
     published reference series - which is all but three of the 89 the forecast page offers. The
@@ -221,7 +224,7 @@ def _with_the_chain(session, identity_id: str, rows: list[dict], session_factory
     A failure here must not take a forecast off the page: a market with no chain is the normal case,
     and a market whose chain cannot be built is no worse off than it was before F.
     """
-    from app.forecasting import earlier_record, europe_chain
+    from app.forecasting import carried_forward, earlier_record, europe_chain
 
     identity = session.get(MarketIdentityModel, identity_id)
     if identity is None:
@@ -242,4 +245,16 @@ def _with_the_chain(session, identity_id: str, rows: list[dict], session_factory
             before = earlier_record.continued(session, identity, rows, rows_for=fetch)
         except Exception:                  # pragma: no cover - the market keeps its own history
             before = []
-    return [*before, *rows] if before else rows
+    # And the months SINCE its own last print, where a market in the same place is ahead of it.
+    #
+    # Stefan, 8 December 2026: "Europe is too weak." Eurostat Comext publishes a month two and a
+    # half months after it ends, so every Europe price in the Price Monitor read 1 September while
+    # a November regional print for the same chemicals sat in the store unused. `carried_forward`
+    # brings that move onto this market's level; its own readings are untouched either way.
+    try:
+        after = carried_forward.continued(session, identity, rows, rows_for=fetch)
+    except Exception:                      # pragma: no cover - the market keeps its own history
+        after = []
+    if not before and not after:
+        return rows
+    return [*before, *rows, *after]

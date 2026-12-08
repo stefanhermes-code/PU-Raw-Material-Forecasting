@@ -455,6 +455,12 @@ class BannerContent:
     # Empty where the market has no current price. The bucket then stands, labelled as what it
     # is, exactly as before.
     previous_day: str = ""
+    # Whether the month the forecast is measured from was CARRIED onto this market rather than
+    # printed for it (`carried_forward`, 8 December 2026). A Europe market's own newest print is a
+    # Comext month about ten weeks old; the months since come from a market in the same place that
+    # is still being priced. That is a sound figure to forecast from and it is not a published
+    # price, so the label beside it does not say published.
+    carried: bool = False
     coverages: tuple[str, ...] = BANNER_COVERAGES
     forecast_value: float | None = None
     currency: str = ""         # the currency the reader is being shown, e.g. "USD"
@@ -663,6 +669,8 @@ def banner_content(payload: dict, points: list[dict], *, show,
         month=_month_name(point.get("period")) if point else "-",
         previous=show(anchor_value) if anchor_value is not None else "-",
         previous_month=_month_name(payload.get("period_start")),
+        # Only on this path: the other one has the market price, and names it as that.
+        carried=bool(payload.get("anchor_carried")),
         previous_value=convert(anchor_value) if anchor_value is not None else None,
         move=((float(forecast) / anchor_value - 1.0) * 100.0
               if forecast is not None and anchor_value else None),
@@ -674,9 +682,14 @@ def banner_content(payload: dict, points: list[dict], *, show,
 
 
 def reference_label(content: BannerContent) -> str:
-    """What the figure beside the forecast is called: the market price and its day, or the month."""
+    """What the figure beside the forecast is called: the market price and its day, or the month.
+
+    Three answers, not two. A carried month is neither the market price nor a published one.
+    """
     if content.previous_day:
         return f"Market price · {content.previous_day}"
+    if content.carried:
+        return f"Carried · {content.previous_month}"
     return f"Last published · {content.previous_month}"
 
 

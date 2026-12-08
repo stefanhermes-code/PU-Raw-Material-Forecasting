@@ -16,6 +16,7 @@ from statistics import median
 from typing import Any, Iterable, Sequence
 
 from app.forecasting import calibration as calibration_module
+from app.forecasting.carried_forward import CARRIED_SOURCE
 from app.forecasting.europe_chain import CHAINED_SOURCE
 from app.forecasting.adapter import (
     DAILY, DEFAULT_HORIZONS, MONTHLY, WEEKLY, ForecastRequest, Purpose, Series,
@@ -462,6 +463,18 @@ def forecast_identity(rows: Sequence[dict[str, Any]], *, identity_key: str, chem
     # newest price it read.
     priced_to = as_of or _as_date((latest or {}).get("date")) or cutoff
 
+    # Which months came from another market carried onto this one (`carried_forward`), by calendar
+    # month: a carried row is keyed to the first of its month and the bucket the models forecast
+    # from is too, so the two are compared as months rather than as days.
+    carried_months = {(day.year, day.month) for day in
+                      (_as_date(row.get("observation_date")) for row in rows
+                       if str(row.get("source_id") or "") == CARRIED_SOURCE)
+                      if day is not None}
+
+    own_months = [day for day in (_as_date(row.get("observation_date")) for row in rows
+                                  if str(row.get("source_id") or "") != CARRIED_SOURCE)
+                  if day is not None]
+
     # The last value the models themselves saw. Computed here rather than in the payload below
     # because the plausibility guard judges every forecast against it, and a guard reading a second,
     # separately derived anchor could disagree with the one printed beside the number it refused.
@@ -560,6 +573,21 @@ def forecast_identity(rows: Sequence[dict[str, Any]], *, identity_key: str, chem
         # the rows now, which is where the chain lives.
         "chained_months": sum(1 for row in rows
                               if str(row.get("source_id") or "") == CHAINED_SOURCE),
+        # How many months at the END of the history were carried from a market in the same place
+        # that is ahead of this one (`carried_forward`), rather than printed for this market. A
+        # reader of the payload - and the report's price line - can see that the newest month is
+        # another market's move on this market's level rather than a print of its own.
+        "carried_months": sum(1 for row in rows
+                              if str(row.get("source_id") or "") == CARRIED_SOURCE),
+        # And whether the month the models forecast FROM is one of them. The card beside a forecast
+        # names the figure it is measured against, and "Last published" over a month nobody
+        # published is a mislabel the reader cannot see through (`forecast_cards.reference_label`).
+        "anchor_carried": cutoff is not None and (cutoff.year, cutoff.month) in carried_months,
+        # The newest month this market was priced in ITSELF, where any month was carried: the date
+        # a page naming the carry has to print, and it must not depend on a second reading of the
+        # store that a page may not be able to make (`app._carried_note`).
+        "carried_from": (max(own_months).isoformat()
+                         if carried_months and own_months else None),
         # The series the models actually saw, so a chart drawn from this cannot disagree with the
         # numbers on the cards beside it.
         "history": [[day.isoformat(), round(value, 2)]

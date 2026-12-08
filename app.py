@@ -7824,7 +7824,19 @@ def _price_monitor_markets(scope, tell=None, only=None) -> list[dict] | None:
         history, ahead = _report_series(export, currency)
         if not ahead:
             continue
-        if market_price is not None:
+        # The headline price is the END OF THE SERIES THE REPORT DRAWS, and not a second reading of
+        # the store.
+        #
+        # Stefan, 8 December 2026: *"Europe is too weak."* A Europe market's own newest print is a
+        # Comext month about ten weeks old, and `carried_forward` now puts the months since onto the
+        # end of its history, from a market in the same place that is still being priced. Taken from
+        # `market_price`, this line would have gone on printing 1 September above a chart and a
+        # forecast that both end in November - two prices for one market on one page, which is the
+        # very defect `_ending_on_the_market_price` exists to prevent. That function already decides
+        # which of the two ends the series; this reads its answer rather than deciding again.
+        if history:
+            today_day, today_value = history[-1][0], history[-1][1]
+        elif market_price is not None:
             today_day, today_value = market_price
         else:
             state = selected_market_evidence(
@@ -7836,10 +7848,57 @@ def _price_monitor_markets(scope, tell=None, only=None) -> list[dict] | None:
             "today_price": (units.with_unit(f"{currency} {today_value:,.0f}")
                             if today_value is not None else ""),
             "priced": str(today_day or ""),
+            # Said plainly where the figure is printed, when the newest month is another market's
+            # move rather than a price somebody printed for this one.
+            "note": _carried_note(payload, market_price, today_day),
             "intelligence": _monitor_intelligence(chemical, origin, feed, routes, scope),
             "priced_chemicals": priced_chemicals,
         })
     return entries
+
+
+def _carried_note(payload: dict, market_price, shown_day) -> str:
+    """What the report says under a price whose newest month was carried, and nothing otherwise.
+
+    `carried_forward` ends a market's history on months another market printed, converted onto this
+    market's level by the move over a span both of them hold. That is a sound number to forecast
+    from and it is not a print of this market, so the page that prints it says which it is. A
+    reader who takes a carried November for a quoted November is being misled by a report, which is
+    worse than a report that only reached September.
+    """
+    if not int(payload.get("carried_months") or 0):
+        return ""
+    # The engine's own answer first. A page whose engine is a different release gets no market
+    # price at all (`_engine_is_this_release`), and a carried figure printed with no word about it
+    # is exactly what this sentence exists to prevent.
+    own = str(payload.get("carried_from") or (market_price[0] if market_price else "") or "")
+    shown = str(shown_day or "")
+    if not own or not shown or own == shown:
+        return ""
+    return (f"{_month_in_words(shown)} is carried, not quoted. This market's own newest price is "
+            f"{_day_in_words(own)}; the figure above is the move another market for the same "
+            f"chemical in the same place made from then to "
+            f"{_month_in_words(shown)}, added to that price, so it stands on this market's own "
+            f"level and its own terms.")
+
+
+def _a_day(stamp) -> date | None:
+    """An ISO stamp as a date, or nothing. Not `as_of_date`, which answers today when it cannot
+    read the value - right for converting a forecast and wrong for a sentence about a date."""
+    try:
+        return date.fromisoformat(str(stamp)[:10])
+    except ValueError:
+        return None
+
+
+def _day_in_words(stamp) -> str:
+    day = _a_day(stamp)
+    return f"{day.day} {day:%B %Y}" if day else str(stamp)
+
+
+def _month_in_words(stamp) -> str:
+    day = _a_day(stamp)
+    return f"{day:%B %Y}" if day else str(stamp)
 
 
 def _monitor_intelligence(chemical: str, geography: str, feed, routes, scope) -> dict:
