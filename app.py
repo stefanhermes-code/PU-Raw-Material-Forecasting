@@ -8011,20 +8011,30 @@ def _report_waiting_in_the_store() -> dict | None:
     return held
 
 
-def _render_the_built_report() -> None:
+def _render_the_built_report(*, first: bool = False) -> bool:
     """The download for whatever this reader last built, and nothing where nothing was built.
+
+    True when it drew something, so the page can tell whether it has already handed the report over.
 
     Stefan, 7 December 2026: the build finished and he never saw it. It was held in the session
     and nowhere else, so the eighteen minutes it took were eighteen minutes in which a closed tab,
     a sleeping laptop or a dropped socket threw the finished document away. It is kept in the store
     now, so this draws it whether or not this session is the one that asked for it.
+
+    `first` is the same block drawn ABOVE the two halves rather than below them, which is where a
+    report that was ALREADY waiting belongs. Stefan, 8 December 2026: *"I did not see the existing
+    report in SF."* It was there, at the foot of a page carrying two headings, two captions, a
+    group selector, a period selector and two market selectors - below the fold on a laptop, under
+    the controls for building the thing he was being offered. A reader coming back for a report
+    made yesterday should not have to scroll past the machinery for making another one.
     """
     ready = st.session_state.get(REPORT_READY)
     if not isinstance(ready, dict) or not ready.get("document"):
         ready = _report_waiting_in_the_store()
     if not ready:
-        return
-    st.divider()
+        return False
+    if not first:
+        st.divider()
     # What it is and when it was made, and no count and no file size. Those were on this line until
     # 8 December 2026 and they are the same numbers the progress bar stopped saying: how many
     # markets the walk ended at is not what the subscription quoted, and megabytes are a fact about
@@ -8036,6 +8046,9 @@ def _render_the_built_report() -> None:
     st.download_button("Download the report (Word)", data=ready["document"],
                        file_name=str(ready.get("file_name") or "Price_Monitor.docx"),
                        mime=price_monitor.DOCX, key="customer_report_download", type="primary")
+    if first:
+        st.divider()
+    return True
 
 
 def _render_standard_edition(scope, held: dict, customer: str,
@@ -8163,13 +8176,18 @@ def render_customer_reports(runtime_access: RuntimeAccess | None) -> None:
     held = customer_reports.by_group_name(customer_reports.held(
         _customer_subscriptions(runtime_access), datetime.now(timezone.utc)))
 
+    # A report that was ALREADY in hand when this run began goes FIRST: it is what the reader came
+    # for, and it was sitting under the controls for building another one.
+    handed_over = _render_the_built_report(first=True)
     _render_standard_edition(scope, held, customer, runtime_access)
     st.divider()
     _render_report_to_order(scope, customer, runtime_access)
-    # Last, and no `st.rerun()` above it: the run that builds a report is the run that hands it
-    # over. It used to be drawn first and reached by rerunning, which meant the document was built
-    # in one run and offered in another - and the second run is the one that may never come.
-    _render_the_built_report()
+    # And a report built BY THIS RUN goes last, because the run that builds one is the run that
+    # hands it over. It cannot be drawn at the top: the top was drawn minutes before the build
+    # finished. It used to be reached by rerunning instead, which meant the document was built in
+    # one run and offered in another - and the second run is the one that may never come.
+    if not handed_over:
+        _render_the_built_report()
 
 
 def _platform_admin_internal_renderers() -> dict[str, object]:
