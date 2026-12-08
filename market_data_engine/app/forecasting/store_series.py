@@ -47,15 +47,16 @@ def forecast_rows(session_factory, identity_id: str, *, all_versions: bool = Fal
     with session_factory() as session:
         consolidated = consolidated_rows(session, identity_id, all_versions=all_versions)
         if consolidated:
-            return _with_the_chain(session, identity_id, consolidated, session_factory,
+            return _with_the_chain(session, identity_id, consolidated,
                                    all_versions=all_versions)
-        return _raw_rows(session, identity_id, session_factory, all_versions=all_versions)
+        return _raw_rows(session, identity_id, all_versions=all_versions)
 
 
-def _raw_rows(session, identity_id: str, session_factory, *, all_versions: bool = False) -> list[dict]:
-    """A market with no consolidated series yet, read from its own prints and then glued.
+def _own_prints(session, identity_id: str) -> list[dict]:
+    """A market's own prints, net of tax, with nothing glued to them.
 
-    Split out so the glue runs on the session already open rather than taking a second one.
+    Read on the session already open. `_raw_rows` glues these; `rows_of_its_own` does not, because
+    a move carried onto another market has to be measured on what somebody printed.
     """
     rows = list(
         session.scalars(
@@ -87,6 +88,41 @@ def _raw_rows(session, identity_id: str, session_factory, *, all_versions: bool 
         for row in rows
         if row.observation_date is not None and row.price is not None
     ]
+    return own
+
+
+def rows_of_its_own(session, identity_id: str, *, all_versions: bool = False) -> list[dict]:
+    """The governed series as this market itself was priced, with nothing glued onto either end.
+
+    WHY THE CARRY ASKS FOR THIS AND NOT FOR `forecast_rows`
+    --------------------------------------------------------
+    `carried_forward` measures another market's MOVE and brings it onto this one. What that move
+    has to be measured on is what somebody printed - so a glued answer is the wrong answer twice
+    over, and the second way is worse than the first:
+
+      * a carry anchored on a carry is anchored on nothing anybody printed, and
+      * `forecast_rows` opens a session of its own and glues again, which re-enters this module.
+
+    The second is not a worry about tidiness. `europe_chain` fetches every European market of the
+    same chemical, so Europe TDI CFR reaches TDI REGIONAL_MARKET; add an edge back from
+    REGIONAL_MARKET to CFR - which is exactly the edge a carry is - and the two fetch each other
+    until the stack gives out. `_with_the_chain` catches that and returns the market unglued, so
+    nothing shows on a screen; what shows is the warm-up taking minutes it did not use to take and
+    a connection pool of fifteen under a load nobody can see.
+
+    Asked on the session already open, against a market's own rows, there is no cycle to break and
+    no second connection to take.
+    """
+    held = consolidated_rows(session, identity_id, all_versions=all_versions)
+    return held or _own_prints(session, identity_id)
+
+
+def _raw_rows(session, identity_id: str, *, all_versions: bool = False) -> list[dict]:
+    """A market with no consolidated series yet, read from its own prints and then glued.
+
+    Split out so the glue runs on the session already open rather than taking a second one.
+    """
+    own = _own_prints(session, identity_id)
     # The glue belongs on BOTH paths, and it was on one.
     #
     # `_with_the_chain` was reached only when a consolidated series existed, so a market with none
@@ -100,7 +136,7 @@ def _raw_rows(session, identity_id: str, session_factory, *, all_versions: bool 
     # connection is how a pool of fifteen empties.
     if not own:
         return own
-    return _with_the_chain(session, identity_id, own, session_factory, all_versions=all_versions)
+    return _with_the_chain(session, identity_id, own, all_versions=all_versions)
 
 
 def consolidated_rows(session, identity_id: str, *, all_versions: bool = False) -> list[dict]:
@@ -209,7 +245,7 @@ def available_from(session, point):
             return max(moments)
     return point.calculated_at or point.reference_date
 
-def _with_the_chain(session, identity_id: str, rows: list[dict], session_factory,
+def _with_the_chain(session, identity_id: str, rows: list[dict],
                     *, all_versions: bool = False) -> list[dict]:
     """`rows`, with the months around them that this market does not hold itself.
 
@@ -229,7 +265,18 @@ def _with_the_chain(session, identity_id: str, rows: list[dict], session_factory
     identity = session.get(MarketIdentityModel, identity_id)
     if identity is None:
         return rows
-    fetch = lambda other: forecast_rows(session_factory, other, all_versions=all_versions)
+    # EVERY GLUE READS ANOTHER MARKET'S OWN ROWS, ON THE SESSION ALREADY OPEN
+    #
+    # All three ask the same question of a neighbour - what did IT do - and all three want the
+    # answer measured on what somebody printed. Asked through `forecast_rows`, each answer came
+    # back glued, from a second connection, and re-entered this module: `europe_chain` fetches
+    # every European market of the same chemical, so Europe TDI CFR fetched TDI REGIONAL_MARKET,
+    # whose own chain fetched CFR back, and the two went round until the stack gave out. The
+    # RecursionError was caught three lines below and the market returned unglued, so nothing ever
+    # showed on a screen - what showed was a warm-up that took minutes and a pool of fifteen under
+    # a load nobody could see. Adding the carry put another edge in that circle and the first run
+    # after v2.16 stopped coming up at all, which is how it was found.
+    fetch = lambda other: rows_of_its_own(session, other, all_versions=all_versions)
     try:
         before = europe_chain.continued(session, identity, rows, rows_for=fetch)
     except Exception:                      # pragma: no cover - the market keeps its own history
