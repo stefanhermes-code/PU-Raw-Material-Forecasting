@@ -1725,14 +1725,64 @@ def _load_forecast(identity_key: str, horizons: tuple[int, ...]) -> dict:
     # customer is shown. Keeping them in one payload means `_card_forecast` can prefer the governed
     # number at a single place instead of at each of its nine call sites.
     #
-    # A failure here is not a failure of the page: an engine without the route, or an error
-    # fetching it, leaves `governed` empty and every horizon falls back to the computed answer,
-    # which is what the page showed before this existed.
+    # ASKED FOR SEPARATELY ONLY WHERE THE ANSWER DID NOT COME WITH IT. `/forecast` has attached the
+    # governed block itself since the route was written, and this fetched it a second time over the
+    # same store - a second round trip per market, which measured 0.9 seconds against a Supabase
+    # that is not on this continent. Thirty-seven of those is half a minute of an edition spent
+    # reading an answer the page already had in its hand.
+    #
+    # A failure is not a failure of the page: an engine without the route, or an error fetching it,
+    # leaves `governed` empty and every horizon falls back to the computed answer, which is what
+    # the page showed before this existed.
+    if not isinstance(payload, dict):
+        return payload
+    if payload.get("governed") is not None:
+        return payload
     try:
         governed = client.governed_forecast(identity_key, horizons)
     except MarketDataEngineUnavailable:
         governed = {}
-    return {**payload, "governed": governed} if isinstance(payload, dict) else payload
+    return {**payload, "governed": governed}
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _load_forecast_for_a_report(identity_key: str, horizons: tuple[int, ...]) -> dict:
+    """What a REPORT reads for one market: the governed forecast, and no model recomputed.
+
+    An edition is one report over every market a subscription opens, and each market went through
+    `_load_forecast` above - which asks the engine to roll five models through their own backtest.
+    Measured against the live store on 8 December 2026: 2 to 20 seconds a market, 10 on average,
+    and 37 markets in Sheela Foam's Flexible Foam edition. Eighteen minutes, and the reader waits
+    for all of it.
+
+    Almost none of that work reaches the page. `_points_the_page_draws` publishes the GOVERNED
+    number wherever there is one - the method in force, computed by the production job and read out
+    of the store - and the five models it computed here are then a number nobody is ever shown.
+
+    So this asks the engine for everything EXCEPT the models. The series the chart draws, the
+    newest print, the anchor the band is judged against, the resolution the dates are read at: all
+    of it is bucketing and queries, under two seconds a market. The forecast comes from the
+    governed block, which is what the page would have published anyway, so the document carries the
+    same numbers on the same dates as the screen.
+
+    EVERY horizon has to be governed for this to be the answer. A market governed at four and eight
+    weeks but not at twelve is the page's own fallback at work: it publishes the governed number for
+    the first two months and the computed challenger's for the third, and a payload with no models
+    simply has no third month. Built from the governed answer alone, five of this edition's forty
+    markets lost a month - measured, by building it both ways on 8 December 2026 and comparing the
+    numbers market by market. So a market the governed job has answered only in part costs what it
+    always cost; it is no longer every market that does.
+    """
+    try:
+        client = MarketDataEngineClient(MARKET_DATA_ENGINE_URL, timeout=30.0)
+        payload = client.forecast(identity_key, horizons, governed_only=True)
+    except MarketDataEngineUnavailable:
+        return {}
+    if isinstance(payload, dict) and all(_governed_point(payload, weeks) is not None
+                                         for weeks in horizons):
+        return payload
+    # Not governed, or not at every horizon: ask the question the page asks.
+    return _load_forecast(identity_key, horizons)
 
 
 def render_forecast_banner(payload: dict, horizons: list[int], *, title: str,
@@ -7701,7 +7751,9 @@ def _price_monitor_markets(scope, tell=None, only=None) -> list[dict] | None:
     skipped, and the document says how many markets it carries.
 
     `tell(done, of, name)` is called before each market, because each one asks the engine for a
-    forecast and forty-six of them took eleven minutes the first time this ran.
+    forecast and forty-six of them took eleven minutes the first time this ran. What the caller
+    DOES with those three is the caller's business: the customer's own page moves a bar with them
+    and says none of them out loud (`WHILE_IT_BUILDS`).
 
     `only` keeps just the (chemical, geography, incoterm) markets named in it, for the Reports page
     where a customer asks for some of what they hold rather than all of it. It is a filter over
@@ -7757,7 +7809,10 @@ def _price_monitor_markets(scope, tell=None, only=None) -> list[dict] | None:
                   INCOTERM_LABEL: _display_basis(incoterm)}
         if callable(tell):
             tell(number, len(wanted), " · ".join(market.values()))
-        payload = _load_forecast(keys[0], horizons)
+        # The governed answer and no model recomputed: an edition publishes the governed number, so
+        # computing five models per market was eighteen minutes spent on numbers nobody reads. A
+        # market the governed job has not answered falls through to the full payload inside this.
+        payload = _load_forecast_for_a_report(keys[0], horizons)
         if not payload:
             continue
         market_price = (_current_market_price(identities, snapshot.sources, priced_now,
@@ -7818,9 +7873,13 @@ def _monitor_intelligence(chemical: str, geography: str, feed, routes, scope) ->
 # What a reader is told before they press, in one place because both halves owe them the same two
 # facts: this takes minutes, and it is kept when it is done. The second is what makes the first
 # bearable - before 7 December the document lived in the session and leaving the page lost it.
-WHAT_A_BUILD_COSTS = ("Each market asks the engine for its own forecast, so this takes a few "
-                      "minutes. You can leave this page while it runs: the finished report is "
-                      "kept for you and is waiting here when you come back.")
+WHAT_A_BUILD_COSTS = ("Building it takes a few minutes. You can leave this page while it runs: "
+                      "the finished report is kept for you and is waiting here when you come "
+                      "back.")
+
+# The one line on screen while a report is being built. It says what is happening and no more: see
+# the note in `_build_a_customer_report` on why the bar carries no numbers.
+WHILE_IT_BUILDS = "Building your report - this takes a few minutes."
 
 # What the Reports page remembers between the build and the download. Streamlit runs the script
 # again on every click, so a document computed inside `st.download_button(data=...)` would be
@@ -7857,10 +7916,20 @@ def _build_a_customer_report(scope, *, subtitle: str, edition: str, customer: st
     edition (`price_monitor.why_left_out`). A customer building their own report gets the report,
     not a lesser version of it.
     """
-    bar = st.progress(0.0, text="Finding the markets ...")
+    # A bar that MOVES and says nothing. Stefan, 8 December 2026: "be careful showing numbers
+    # during generating. The 37 you mentioned are not what the customer expects ... so no detailed
+    # feedback on screen please."
+    #
+    # The count is not the customer's number. A subscription is sold as chemicals and markets - a
+    # group, a region - and the walk underneath it ends at (chemical, geography, terms) triples,
+    # which is a larger number than anything the customer was quoted. "12 of 37: pMDI · China ·
+    # CFR" invites a reader to audit an arithmetic nobody sold them, and the market names beside it
+    # leak which markets we hold a forecast for today. So the bar reports the one thing a reader
+    # needs - that this is running and getting on - and the progress itself stays out of words.
+    bar = st.progress(0.0, text=WHILE_IT_BUILDS)
 
     def tell(done: int, of: int, name: str) -> None:
-        bar.progress(min(done / max(of, 1), 1.0), text=f"{done} of {of}: {name}")
+        bar.progress(min(done / max(of, 1), 1.0), text=WHILE_IT_BUILDS)
 
     try:
         found = _price_monitor_markets(scope, tell, only=only)
@@ -7956,11 +8025,13 @@ def _render_the_built_report() -> None:
     if not ready:
         return
     st.divider()
-    count = int(ready.get("markets") or 0)
+    # What it is and when it was made, and no count and no file size. Those were on this line until
+    # 8 December 2026 and they are the same numbers the progress bar stopped saying: how many
+    # markets the walk ended at is not what the subscription quoted, and megabytes are a fact about
+    # a file rather than about the report. The store still records both - they are how a build is
+    # audited - and neither is the reader's business.
     made = str(ready.get("made") or "")
-    st.success(f"{ready.get('line') or 'Your report'} is ready: {count} "
-               f"market{'' if count == 1 else 's'}, "
-               f"{len(ready['document']) / 1_000_000:.1f} MB"
+    st.success(f"{ready.get('line') or 'Your report'} is ready"
                f"{f', {made}' if made else ''}.")
     st.download_button("Download the report (Word)", data=ready["document"],
                        file_name=str(ready.get("file_name") or "Price_Monitor.docx"),
@@ -8041,8 +8112,9 @@ def _render_report_to_order(scope, customer: str, runtime_access: RuntimeAccess 
                                         key="customer_report_geographies")
     keep = customer_reports.chosen_markets(said.values(), chosen_chemicals, chosen_geographies)
     wanted = {store for store, shown in said.items() if shown in keep}
-    st.caption(f"{len(wanted)} market{'' if len(wanted) == 1 else 's'} chosen. "
-               f"{WHAT_A_BUILD_COSTS}")
+    # No count here either: a reader who leaves both boxes empty is "choosing" every market the
+    # walk opens, which is the 37 that has no business on this screen.
+    st.caption(WHAT_A_BUILD_COSTS)
     if not wanted:
         return
     if not st.button("Build this report", type="primary", key="customer_report_build_chosen"):

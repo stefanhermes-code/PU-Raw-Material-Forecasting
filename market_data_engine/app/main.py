@@ -40,6 +40,10 @@ CHAIN_EXEMPT_BASES = europe_chain.EXEMPT_BASES
 # identity_key -> (evidence fingerprint, the payload computed from it). See /forecast.
 _FORECAST_CACHE: dict[str, tuple[tuple, dict]] = {}
 
+# The same, for `/forecast?models=none`: the payload around the governed forecast, with no model
+# computed. Kept apart from the one above so neither can ever be served in the other's place.
+_GOVERNED_ONLY_CACHE: dict[str, tuple[tuple, dict]] = {}
+
 # What the warm-up is doing, for the gauge to read. Held here rather than reported by whoever asked
 # for it: the helper that used to prepare the forecasts over HTTP stopped answering twice on
 # 23 September 2026, and a gauge that depends on a process nobody can see is a gauge that hangs.
@@ -1280,14 +1284,22 @@ def create_app(database_url: str | None = None, raw_root=None) -> FastAPI:
         return {**payload, "governed": governed} if isinstance(payload, dict) else payload
 
     @application.get("/forecast")
-    def forecast(identity_key: str, horizons: str = "4,8,12"):
+    def forecast(identity_key: str, horizons: str = "4,8,12", models: str = "all"):
+        """Every model's answer plus what is governed; `models=none` for the governed one alone.
+
+        `models=none` computes nothing: the frequency, the series, the newest print, the anchor and
+        the governed forecast, which is every field a caller needs when the number it publishes is
+        the governed one. The Price Monitor's editions ask for that - see `forecast_identity`.
+        """
         try:
             weeks = tuple(int(part) for part in horizons.split(",") if part.strip())
         except ValueError:
             weeks = ()
-        return _with_governed(_forecast_payload(identity_key, horizons), identity_key, weeks)
+        return _with_governed(
+            _forecast_payload(identity_key, horizons, with_models=models != "none"),
+            identity_key, weeks)
 
-    def _forecast_payload(identity_key: str, horizons: str = "4,8,12"):
+    def _forecast_payload(identity_key: str, horizons: str = "4,8,12", with_models: bool = True):
         """Every model the licence gate allows, for one identity, at calendar-week horizons.
 
         No champion is chosen here. The endpoint reports what each model said and states plainly
@@ -1316,9 +1328,18 @@ def create_app(database_url: str | None = None, raw_root=None) -> FastAPI:
         # from. The chained European months are among those readings since masterplan F, so they are
         # fingerprinted with everything else rather than counted separately.
         rows, signature = _evidence_signature(identity, weeks)
-        cached = _FORECAST_CACHE.get(identity_key)
-        if cached is not None and cached[0] == signature:
-            return cached[1]
+        # Two caches, not one. A model-free payload must never be served to a caller that asked for
+        # the models - it would empty the three cards on the main screen - and a full payload is a
+        # superset of a model-free one, so a caller that asked for no models takes it gladly. The
+        # full cache is therefore read first either way, and only a model-free answer is written to
+        # the second.
+        held = _FORECAST_CACHE.get(identity_key)
+        if held is not None and held[0] == signature:
+            return held[1]
+        if not with_models:
+            held = _GOVERNED_ONLY_CACHE.get(identity_key)
+            if held is not None and held[0] == signature:
+                return held[1]
         # Kept from an earlier start on the same evidence (13 October 2026): a restart does not
         # recompute what has not changed.
         kept_payload = kept.load(kept_folder, identity_key, signature)
@@ -1331,8 +1352,15 @@ def create_app(database_url: str | None = None, raw_root=None) -> FastAPI:
             chemical=str(identity.product_family or "UNKNOWN"),
             currency=str(identity.currency or ""),
             horizons=weeks or (4, 8, 12),
+            with_models=with_models,
         )
         _mark_what_may_be_published(payload)
+        if not with_models:
+            # No vintage either: a vintage is the record of a claim this engine computed, and this
+            # payload makes none. The governed vintage it will be read beside was recorded by the
+            # job that produced it.
+            _GOVERNED_ONLY_CACHE[identity_key] = (signature, payload)
+            return payload
         _FORECAST_CACHE[identity_key] = (signature, payload)
         kept.save(kept_folder, identity_key, signature, payload)
 

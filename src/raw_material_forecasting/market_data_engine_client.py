@@ -496,16 +496,27 @@ class MarketDataEngineClient:
             return {"identity_key": identity_key, "horizons": {}}
         return payload
 
-    def forecast(self, identity_key: str, horizons: tuple[int, ...] = (4, 8, 12)) -> dict[str, Any]:
+    def forecast(self, identity_key: str, horizons: tuple[int, ...] = (4, 8, 12), *,
+                 governed_only: bool = False) -> dict[str, Any]:
         """Every eligible model's answer for one identity, at calendar-week horizons.
 
         Empty on an engine older than v0.4.101, so a stale engine degrades to the cards it has always
         shown rather than breaking the main screen.
+
+        `governed_only=True` asks the engine to compute NO model and to answer with everything else:
+        the series, the newest print, the anchor, the resolution and the governed forecast. It is
+        for a caller that publishes the governed number, where the model list is seconds of work
+        whose result is thrown away - see `forecast_identity` in the engine. An engine old enough to
+        ignore the parameter answers with the models as well, which is a slower right answer and
+        never a wrong one.
         """
         errors: dict[str, str] = {}
+        asked = {"identity_key": identity_key,
+                 "horizons": ",".join(str(h) for h in horizons)}
+        if governed_only:
+            asked["models"] = "none"
         payload = self._safe_get("/forecast", default={}, errors=errors, allow_not_found=True,
-                                 params={"identity_key": identity_key,
-                                         "horizons": ",".join(str(h) for h in horizons)})
+                                 params=asked)
         return payload if isinstance(payload, dict) else {}
 
     def forecast_readiness(self) -> dict[str, Any]:

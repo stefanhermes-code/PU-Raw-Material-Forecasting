@@ -383,12 +383,23 @@ def forecast_identity(rows: Sequence[dict[str, Any]], *, identity_key: str, chem
                       registry: ModelRegistry | None = None,
                       purpose: Purpose = Purpose.COMMERCIAL,
                       as_of: date | None = None,
-                      history_points: int = 60) -> dict[str, Any]:
+                      history_points: int = 60,
+                      with_models: bool = True) -> dict[str, Any]:
     """Every eligible model's answer for one identity. Chooses no champion.
 
     The Europe chain used to arrive here as a `chained=` argument and go to one model. It is in
     `rows` now, because `store_series.forecast_rows` glues it (masterplan F), so there is nothing
     special to do with it and every method is scored on the same history.
+
+    `with_models=False` returns EVERYTHING ELSE and computes no model: the frequency, the series
+    the chart draws, the newest print, the anchor, the resolution, the chained count. That is a few
+    queries and some bucketing, against the seconds the model loop costs - five models rolled
+    through their own backtest, which measured 2 to 20 seconds a market on the published series.
+
+    A caller wants that when the number it is going to publish is the GOVERNED one, which was
+    computed by the production job and read out of the store: the model list is then work whose
+    result is thrown away. The Price Monitor's editions are exactly that caller - 37 markets, and
+    every one of them recomputing five models for a number no reader ever sees.
     """
     registry = registry or default_registry()
     frequency, history, resolution = best_frequency(rows)
@@ -461,7 +472,7 @@ def forecast_identity(rows: Sequence[dict[str, Any]], *, identity_key: str, chem
     # Only on the live path. A backtest names its own as-of and is asking what could have been said
     # on a day in the past, which is exactly the question this rule must not answer with silence.
     stale = as_of is None and cutoff is not None and cutoff.year < PRICED_FROM_YEAR
-    for spec in ([] if stale else registry.candidates(purpose=purpose)):
+    for spec in ([] if stale or not with_models else registry.candidates(purpose=purpose)):
         try:
             model = registry.create(spec.key, purpose=purpose)
             result = model.forecast(request)
@@ -574,7 +585,11 @@ def forecast_identity(rows: Sequence[dict[str, Any]], *, identity_key: str, chem
         # had no way to say so. Both numbers now travel to the card.
         "latest": latest,
         "observations": len(history),
+        # "no_model" means every model was asked and none could answer. A caller that asked for
+        # no model is told that instead, rather than being handed a diagnosis of a loop that never
+        # ran.
         "status": ("not_priced" if stale
+                   else "governed_only" if not with_models
                    else "ok" if any(m["status"] == "ok" for m in models) else "no_model"),
         # The last year this market was priced in, against the year a forecast starts from.
         "priced_from_year": PRICED_FROM_YEAR,
