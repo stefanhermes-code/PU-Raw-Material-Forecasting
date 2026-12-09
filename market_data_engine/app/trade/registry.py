@@ -65,7 +65,11 @@ def trade_source_definitions() -> list[SourceDefinition]:
             m.eurostat_source_id(material), "Eurostat Comext",
             f"EU {material.product} Import and Export Unit Values (CN {material.cn})",
             COMEXT_URL, "PUBLIC_ATTRIBUTION", approved,
-            collection_method="API", refresh_frequency="WEEKLY", expected_publish_frequency="MONTHLY",
+            collection_method="API",
+            # A code that closed is an archive that is complete, not a feed that stopped.
+            refresh_frequency="MONTHLY" if material.closed_after else "WEEKLY",
+            expected_publish_frequency="HISTORICAL" if material.closed_after else "MONTHLY",
+            covers_until=period_end(material.closed_after) if material.closed_after else None,
             acquisition_methods=("HTML",), reliability_level=3,
             notes=(f"EU trade layer. Eurostat Comext DS-045409, CN {material.cn}, EU27 {flows}"
                    + (f", import partner series {partners} and the derived residual" if partners else "")

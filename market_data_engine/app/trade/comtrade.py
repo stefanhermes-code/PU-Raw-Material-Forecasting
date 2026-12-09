@@ -72,6 +72,12 @@ WORLD = "0"
 def _codes() -> dict[str, tuple[m.Material, m.Predecessor | None]]:
     out: dict[str, tuple[m.Material, m.Predecessor | None]] = {}
     for material in m.MATERIALS:
+        # An EU-only code has no HS equivalent of its own, and this map is keyed on HS: an empty
+        # key would be requested as a code, and a borrowed one would overwrite the material that
+        # really holds it. `tdi_europe_history` is CN 29291010, TDI alone; the nearest HS6 is
+        # 292910, every isocyanate, which belongs to `isocyanates`.
+        if not material.hs:
+            continue
         out[material.hs] = (material, None)
         if material.hs_predecessor and material.hs_predecessor.hs:
             out[material.hs_predecessor.hs] = (material, material.hs_predecessor)

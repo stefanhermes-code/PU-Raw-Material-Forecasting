@@ -137,6 +137,11 @@ class Material:
     limitation: str = ""
     legacy_source_id: str | None = None      # the Comext source id this material was collected under
     forecast_targets: tuple[str, ...] = ()   # candidate relationships; not assumed predictive
+    # The last month this code was in force, "YYYY-MM". A code that closed is an archive that is
+    # complete, not a feed that stopped, and the registry says so: HISTORICAL rather than MONTHLY,
+    # and a `covers_until` the source status reads instead of judging it by today's date. The same
+    # distinction `comtrade_windows` has always drawn between a closed block and an open one.
+    closed_after: str = ""
 
 
 POLYETHER_PREDECESSOR_NOTE = (
@@ -227,6 +232,32 @@ MATERIALS: tuple[Material, ...] = (
                          "export unit value is the informative leg - Europe is a net exporter - "
                          "and tracks the published Western Europe TDI series at r=+0.82 over 151 "
                          "months; the import leg does not (r=+0.31, and nothing month on month).")),
+    # EUROPEAN TDI, WHEN IT STILL HAD A CODE. Stefan, 9 December 2026: "Yes, collect it."
+    #
+    # CN 29291010 "Methylphenylene diisocyanates" is TDI and nothing else, and Eurostat holds it
+    # monthly from January 1999 to December 2008 - 120 months of what Europe actually paid for TDI
+    # at the border, 1,200 to 3,000 t a month. From January 2009 it was merged into 29291000 and
+    # there has been no European TDI code since.
+    #
+    # It lands on TDI, which is the point of collecting it: `product` resolves to the TDI family,
+    # so this is European TDI history on its own CIF and FOB markets in euro, beside the published
+    # DDP series rather than spliced into it. It is NOT registered as a predecessor of the
+    # isocyanates basket - a predecessor continues one market line, and TDI alone becoming every
+    # isocyanate is a scope change, not a renaming.
+    #
+    # `hs` is empty on purpose. HS 292910 is the whole isocyanate basket; there has never been a
+    # TDI-only HS6. Giving this material the basket's HS code would have overwritten the
+    # isocyanates entry in the Comtrade code map, which is keyed on HS, and relabelled the world's
+    # isocyanate trade "Toluene Diisocyanate".
+    Material("tdi_europe_history", "Toluene Diisocyanate", "29291010", "",
+             'Methylphenylene diisocyanates "toluene diisocyanates"',
+             legacy_source_id="comext_tdi_eu_cn29291010",
+             closed_after="2008-12",
+             forecast_targets=("TDI",),
+             limitation=("CN 29291010 was in force to December 2008 only, when it was merged into "
+                         "29291000 with every other isocyanate. This is a closed archive of 120 "
+                         "months, not a feed: there has been no European TDI customs code since. "
+                         "It is extra-EU trade at the border, not a domestic contract price.")),
     # Not in the 13 October list; collected since 1 October 2026 on Stefan's earlier instruction and
     # kept so its history does not stop.
     Material("adipic_acid", "Adipic acid", "29171200", "291712", "Adipic acid, its salts and esters",
