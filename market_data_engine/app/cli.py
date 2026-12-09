@@ -212,6 +212,16 @@ def connector_for(source_id: str):
             source_id=source_id, old_id="378",
             product="Adipic acid", grade=None, geography="China", basis="EXW",
         )
+    # China's pure MDI market, which had no live price in this store at all: the only PURE_MDI
+    # China market was a CFR import series that ends on 9 August 2023, and the monthly
+    # businessanalytiq index skips China. `product="Pure MDI"` is what the resolver reads as the
+    # family PURE_MDI - see `identity/resolver.py` - so this lands on the customer-facing chemical
+    # and not on the family "MDI", which no page shows.
+    if source_id == "sci99_pure_mdi":
+        return Sci99ProductConnector(
+            source_id=source_id, old_id="94717214",
+            product="Pure MDI", grade=None, geography="China", basis="EXW",
+        )
     if source_id == "sci99_eo":
         return Sci99ProductConnector(
             source_id=source_id, old_id="937",

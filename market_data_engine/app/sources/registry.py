@@ -716,6 +716,36 @@ class SourceRegistry:
                 collector_status="STRUCTURED_COLLECTOR",
             ),
             SourceDefinition(
+                "sci99_pure_mdi", "SCI99 / Zhuochuang", "SCI99 pure MDI national market price",
+                "https://www.sci99.com/monitor-94717214-0.html", "LICENSED_OR_PUBLIC_EXCERPT",
+                approved,
+                collection_method="HTML", expected_publish_frequency="DAILY",
+                acquisition_methods=("HTML",), reliability_level=4,
+                # Pure MDI is on the customer chemical list and had no live China price at all.
+                # The store's China pure MDI market is CFR import and its last reading is
+                # 9 August 2023, out of the licensed history; `businessanalytiq_pure_mdi` prints
+                # Europe, India, Northeast Asia, North America, South America and the Middle East
+                # monthly and skips China. So the largest pure MDI market in the world was priced
+                # by nothing, and the 3 December 2026 Price Monitor quoting Longzhong at
+                # CNY 20,200-20,600 for 30 November is what made that visible.
+                #
+                # Why not Longzhong, who publish it. Their pure MDI channel
+                # (pu.oilchem.net/polyurethane/puremdi.shtml) prints a daily article per region -
+                # "12月8日华东市场纯MDI价格行情" - and those bodies are member-gated: the article
+                # answers 200 and carries no price, unlike the plant tables `longzhong_plant_table`
+                # reads. The market-price block on the channel page is rendered client-side from an
+                # endpoint behind the same wall. Mysteel's free polyurethane block maps 纯MDI in
+                # `PRODUCT_MAP` but does not print it - read 9 December 2026: eight products, pure
+                # MDI not among them. SCI99 prints the same market in the open, on the endpoint
+                # eleven sci99_* collectors already use, so this costs an id and not a connector.
+                #
+                # Monitor id 94717214, read off the 聚合MDI monitor's own product list on
+                # 9 December 2026. Verified the same day: 2026-12-08 at 20,150.00 CNY/t and
+                # 2026-11-30 at 20,250.00, which brackets the Longzhong range the report quoted.
+                notes="Public SCI99 pure-MDI monitor, the same endpoint shape as the polymeric-MDI and TDI monitors. Registered 2026-12-09 as the only live China pure MDI price; one publisher, so a reading that moves alone moves the market price.",
+                collector_status="STRUCTURED_COLLECTOR",
+            ),
+            SourceDefinition(
                 "longzhong_pmdi", "Longzhong / Oilchem", "Longzhong Polymeric MDI market prices",
                 "https://list.oilchem.net/117/6600/", "PUBLIC_ATTRIBUTION", approved,
                 collection_method="HTML_ARTICLE", expected_publish_frequency="DAILY",
