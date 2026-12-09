@@ -15,15 +15,31 @@ _MONTH_NAMES = "|".join(_MONTHS)
 
 
 class ProcurementResourcePriceConnector:
-    """Procurement Resource's free price-trend page: one table of country, Incoterm, price, month.
+    """Procurement Resource's free price-trend page: one table of country, Incoterm and price.
+
+    The page has printed two shapes. Until some time after 1 November 2026 the month sat in the
+    row, one price per row:
 
         Product | Region | Incoterm Basis | Price | Last Updated Month
         Polyether Polyol | Germany | CIF | USD 3,057.56/MT | July 2026
 
-    Every row carries its own month, so the page's current and previous month are both read.
-    Only the countries in ``countries`` are kept, mapped to the market they belong to
-    (Germany -> Europe, with Germany kept as the destination).
-    Verified against the live page 21 September 2026 (July and June 2026 rows).
+    It now prints two months side by side and names them in the COLUMN HEADER, with no month in
+    the row at all:
+
+        Product | Region | Incoterm Basis | Price (November 2026) | Price (October 2026) | MoM
+        Toluene Diisocyanate | Germany | CIF | USD 1,945.23/MT | USD 2,449.22/MT | -20.58%
+
+    The old rule required a month name straight after the price, so from the day the page changed
+    it matched nothing. It was read every night and stored nothing, and the last German TDI price
+    in the store stayed 1 October while the page itself had moved on to November. A collector that
+    quietly stops looks exactly like a market with no news.
+
+    Both shapes are read. The header is asked for its months first; where it names them, every
+    price in a row is dated by the column it sits under. Only the countries in ``countries`` are
+    kept, mapped to the market they belong to (Germany -> Europe, with Germany kept as the
+    destination). Verified against both live pages on 9 December 2026: Germany CIF TDI at
+    USD 1,945.23/MT for November and 2,449.22 for October, Germany CIF polyether polyol at
+    3,294.67 and 3,289.74.
     """
 
     allow_empty_parse = False
@@ -77,38 +93,81 @@ class ProcurementResourcePriceConnector:
         text = html_lib.unescape(re.sub(r"<[^>]+>", " ", html))
         return re.sub(r"[\s\xa0]+", " ", text)
 
+    _BASIS = "EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP"
+
+    @classmethod
+    def _header_months(cls, text: str) -> list[datetime]:
+        """The months the price columns are headed with, in the order they are printed."""
+        header = re.compile(rf"Price\s*\(\s*({_MONTH_NAMES})\s+(20\d{{2}})\s*\)", re.I)
+        out: list[datetime] = []
+        for month, year in header.findall(text):
+            when = datetime(int(year), _MONTHS[month.capitalize()], 1, tzinfo=timezone.utc)
+            if when not in out:
+                out.append(when)
+        return out
+
+    def _record(self, country: str, market: str, basis: str, price: str,
+                observed: datetime, source_url: str | None) -> ExtractedRecord:
+        return ExtractedRecord(
+            kind="price",
+            source_url=source_url or self.source_url,
+            publication_date=observed,
+            data={
+                "type": "price",
+                "product": self.product,
+                "market_geography": market,
+                "destination": country,
+                "commercial_basis": basis.upper(),
+                "price": round(float(price.replace(",", "")), 2),
+                "currency": "USD",
+                "unit": "t",
+                "observation_type": price_kinds.ASSESSED,
+                "observation_date": observed,
+                "source_label": f"Procurement Resource {country} {basis.upper()} {self.product}, "
+                                f"{observed:%B %Y}",
+            },
+        )
+
     def extract_html(self, html: str, source_url: str | None = None) -> list[ExtractedRecord]:
         text = self._visible_text(html)
         out: dict[tuple[str, datetime], ExtractedRecord] = {}
-        row = re.compile(
-            rf"{re.escape(self.product)}\s+(?P<country>[A-Z][A-Za-z .]+?)\s+(?P<basis>EXW|FCA|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)"
-            rf"\s+USD\s+(?P<price>[\d,]+(?:\.\d+)?)\s*/\s*MT\s+(?P<month>{_MONTH_NAMES})\s+(?P<year>20\d{{2}})", re.I)
-        for m in row.finditer(text):
+
+        # The shape the page prints now: the months are in the header and a row carries one price
+        # per month, in that order.
+        months = self._header_months(text)
+        if months:
+            prices = r"\s+".join([rf"USD\s+(?P<p{n}>[\d,]+(?:\.\d+)?)\s*/\s*MT"
+                                  for n in range(len(months))])
+            wide = re.compile(
+                rf"{re.escape(self.product)}\s+(?P<country>[A-Z][A-Za-z .]+?)\s+"
+                rf"(?P<basis>{self._BASIS})\s+{prices}", re.I)
+            for m in wide.finditer(text):
+                country = m.group("country").strip()
+                market = self.countries.get(country)
+                if market is None:
+                    continue
+                for n, observed in enumerate(months):
+                    key = (country, observed)
+                    if key not in out:
+                        out[key] = self._record(country, market, m.group("basis"),
+                                                m.group(f"p{n}"), observed, source_url)
+        if out:
+            return list(out.values())
+
+        # The shape it printed before: the month sits in the row, after the price.
+        narrow = re.compile(
+            rf"{re.escape(self.product)}\s+(?P<country>[A-Z][A-Za-z .]+?)\s+"
+            rf"(?P<basis>{self._BASIS})\s+USD\s+(?P<price>[\d,]+(?:\.\d+)?)\s*/\s*MT"
+            rf"\s+(?P<month>{_MONTH_NAMES})\s+(?P<year>20\d{{2}})", re.I)
+        for m in narrow.finditer(text):
             country = m.group("country").strip()
             market = self.countries.get(country)
             if market is None:
                 continue
-            observed = datetime(int(m.group("year")), _MONTHS[m.group("month").capitalize()], 1, tzinfo=timezone.utc)
+            observed = datetime(int(m.group("year")), _MONTHS[m.group("month").capitalize()], 1,
+                                tzinfo=timezone.utc)
             key = (country, observed)
-            if key in out:
-                continue
-            out[key] = ExtractedRecord(
-                kind="price",
-                source_url=source_url or self.source_url,
-                publication_date=observed,
-                data={
-                    "type": "price",
-                    "product": self.product,
-                    "market_geography": market,
-                    "destination": country,
-                    "commercial_basis": m.group("basis").upper(),
-                    "price": round(float(m.group("price").replace(",", "")), 2),
-                    "currency": "USD",
-                    "unit": "t",
-                    "observation_type": price_kinds.ASSESSED,
-                    "observation_date": observed,
-                    "source_label": f"Procurement Resource {country} {m.group('basis').upper()} {self.product}, "
-                                    f"{m.group('month').capitalize()} {m.group('year')}",
-                },
-            )
+            if key not in out:
+                out[key] = self._record(country, market, m.group("basis"), m.group("price"),
+                                        observed, source_url)
         return list(out.values())
