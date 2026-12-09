@@ -235,8 +235,11 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
             else:
                 rows, why = _price_rows(document, arrival.name, document_reader, price_import)
                 if rows:
-                    outcome.prices += _send_prices_by_issuer(
+                    sent, refused = _send_prices_by_issuer(
                         send_prices, arrival, rows, rights)
+                    outcome.prices += sent
+                    for refusal in refused:
+                        outcome.held_back.append((arrival.name, refusal))
                 if why:
                     outcome.held_back.append((arrival.name, why))
 
@@ -369,18 +372,30 @@ def _send(send_events, family: str, events: list[dict]) -> int:
         return 0
 
 
-def _send_prices_by_issuer(send_prices, arrival, rows: list[dict], rights: str) -> int:
-    """One import per issuer, as the page does: a document quoting three assessors is three."""
+def _send_prices_by_issuer(send_prices, arrival, rows: list[dict],
+                           rights: str) -> tuple[int, list[str]]:
+    """One import per issuer, as the page does: a document quoting three assessors is three.
+
+    Returns what was stored AND why anything was not. This used to `continue` past every failure
+    and return a number, so an import the engine refused - a missing Incoterm, a price that would
+    not parse, and since 9 December a batch dated entirely today - came back as "0 prices" with
+    nothing said. That is the same silence v2.19 took out of `_price_rows`, left behind one
+    function further on, and it would have hidden the new date guard completely.
+    """
     by_issuer: dict[str, list[dict]] = {}
     for row in rows:
         by_issuer.setdefault(str(row.get("publisher") or "").strip() or "HTC Global", []).append(row)
     stored = 0
+    refused: list[str] = []
     content = base64.b64encode(arrival.file.read_bytes()).decode("ascii")
     for issuer, these in sorted(by_issuer.items()):
         try:
             answer = send_prices({"file_name": arrival.name, "content_base64": content,
                                   "publisher": issuer, "rights_class": rights, "rows": these})
-            stored += int((answer or {}).get("stored") or 0)
-        except Exception:
+        except Exception as problem:
+            refused.append(f"the {len(these)} price(s) from {issuer} were refused: {problem}")
             continue
-    return stored
+        stored += int((answer or {}).get("stored") or 0)
+        if (answer or {}).get("error"):
+            refused.append(f"the prices from {issuer} were not stored: {answer['error']}")
+    return stored, refused

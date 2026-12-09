@@ -83,6 +83,10 @@ class ConfirmedBatch:
     rights_class: str
     rows: Sequence[dict[str, Any]]
     imported_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # Set only when the person says these readings really are the day's own prices. It is the one
+    # thing nobody but they can know, and without it a batch dated entirely today is refused -
+    # see `every_row_is_dated_the_day_it_was_imported`.
+    prices_are_from_today: bool = False
 
     @property
     def source_id(self) -> str:
@@ -155,6 +159,33 @@ class ConfirmedDocumentConnector:
         return out
 
 
+def every_row_is_dated_the_day_it_was_imported(batch: ConfirmedBatch) -> bool:
+    """True when nothing in the batch is dated anything but the day the import is happening.
+
+    WHY THIS IS A RULE. On 18 November 2026 eleven ChemAnalyst readings were imported, and every
+    one of them was stored as 18 November. Three were provably the Q3 2026 quarter averages - MDI
+    Polymeric FD Hamburg at USD 2,964.67, DEL Texas at 3,004.33, FOB Qingdao at 2,217.00, each
+    matching the published table to the cent. The quarter had ended on 30 September. The date that
+    was stored was the day somebody typed them in.
+
+    That is not a cosmetic error. Current Market asks whether anybody priced a market inside 183
+    days, so a price stamped with the typing date makes a stale market look current: European pMDI
+    read as 21 days old when the number behind it was a quarter average seventy days old, and the
+    measurement of how current Europe is - the thing the whole European review turned on - came out
+    wrong. Stefan, 9 December 2026: "Yes, add the guard."
+
+    WHAT IT DOES NOT DO. It does not decide that same-day prices are wrong. Importing today's spot
+    readings, all dated today, is exactly right, and that is why the batch carries
+    `prices_are_from_today`: the rule holds for every batch and the person declares the truth,
+    rather than the rule quietly excusing the batches that look convenient. A batch of one row is
+    not excused either - the shape that went wrong is a date nobody chose, and one row can carry it
+    as easily as eleven.
+    """
+    day = batch.imported_at.date()
+    dates = {_as_datetime(dict(row).get("observation_date")).date() for row in batch.rows}
+    return bool(dates) and dates == {day}
+
+
 def check(batch: ConfirmedBatch) -> None:
     """Refuse an incomplete batch before anything is written or run.
 
@@ -178,6 +209,15 @@ def check(batch: ConfirmedBatch) -> None:
             raise ConfirmationMissing(f"row {position} has a price that is not a number")
         if price <= 0:
             raise ConfirmationMissing(f"row {position} has a price of zero or less")
+    # Last, so that a missing Incoterm or an unreadable price is still named first: this one is
+    # about the batch rather than about a row.
+    if every_row_is_dated_the_day_it_was_imported(batch) and not batch.prices_are_from_today:
+        raise ConfirmationMissing(
+            f"every reading in {batch.file_name} is dated today, "
+            f"{batch.imported_at.date().isoformat()}, which is the day of the import. A price is "
+            "dated by the day or the period it describes, not by the day it was typed in. Give "
+            "each row the date its price belongs to - for an average, the period it covers - or "
+            "say that these really are today's prices.")
 
 
 def store(service, batch: ConfirmedBatch):

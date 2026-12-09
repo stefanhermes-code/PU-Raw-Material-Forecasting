@@ -6043,6 +6043,16 @@ def _import_prices(document, file_name: str, data: bytes, document_reader, price
 
 
 
+    from_today = st.checkbox(
+
+        "These prices are today's",
+
+        key=f"{key}_from_today",
+
+        help="Leave this off unless every reading really is from today. A price is dated by the day or the period it describes, not by the day it is typed in, so the engine refuses a batch dated entirely today unless this says otherwise. Eleven ChemAnalyst readings were stored on 18 November 2026 when the quarter they described had ended on 30 September.")
+
+
+
     if not st.button("Confirm and store", type="primary", key=f"{key}_confirm"):
 
         return
@@ -6127,6 +6137,8 @@ def _import_prices(document, file_name: str, data: bytes, document_reader, price
                 "rights_class": rights,
 
                 "rows": issuer_rows,
+
+                "prices_are_from_today": bool(from_today),
 
             })))
 

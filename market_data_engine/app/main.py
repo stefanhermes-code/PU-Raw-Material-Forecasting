@@ -1558,6 +1558,10 @@ def create_app(database_url: str | None = None, raw_root=None) -> FastAPI:
             publisher=str(payload.get("publisher") or ""),
             rights_class=str(payload.get("rights_class") or ""),
             rows=rows,
+            # The caller says so only when the readings really are the day's own prices; a batch
+            # dated entirely today is otherwise refused, because that is the shape a typing date
+            # makes. Absent, as in every older caller, it is False and the rule applies.
+            prices_are_from_today=bool(payload.get("prices_are_from_today")),
         )
         try:
             result = application.state.market_data_service_import(batch)
