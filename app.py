@@ -94,15 +94,30 @@ def _forget_an_older_release(root: Path = _REPO_ROOT, modules: dict | None = Non
         except OSError:
             continue
         if where.is_relative_to(home) and not where.is_relative_to(engine_root):
-            del modules[name]
-            forgotten.append(name)
+            # `pop`, not `del`. Streamlit Cloud runs the script once per session, and two visits
+            # arriving in the same second both pass the version check above and both walk this
+            # snapshot of `sys.modules`. The second one reached a name the first had already
+            # removed and raised KeyError - out of `app.py` itself, before a line of the page is
+            # drawn, so the whole site answered with a traceback. Publishing v2.20 on 9 December
+            # 2026 and opening the page did it. A name that is already gone is the outcome this
+            # loop wanted.
+            if modules.pop(name, None) is not None:
+                forgotten.append(name)
     logging.getLogger(__name__).warning(
         "release %s is on disk and %s was in memory: %d modules forgotten, to be imported again",
         on_disk, running, len(forgotten))
     return forgotten
 
 
-_forget_an_older_release()
+try:
+    _forget_an_older_release()
+except Exception:                                                        # pragma: no cover
+    # Forgetting the old release is how a publish takes effect without a reboot. It is not how
+    # the site stays up. A failure here used to be fatal, which traded "the engine is one release
+    # behind" for "there is no site", and the first is already visible: the header prints
+    # "v2.21 . engine v2.20" when the swap did not happen.
+    logging.getLogger(__name__).exception("the older release could not be forgotten; "
+                                          "the page runs on what is already in memory")
 
 import pandas as pd
 import plotly.graph_objects as go
