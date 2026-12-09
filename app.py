@@ -221,7 +221,7 @@ from raw_material_forecasting import route_diagram
 from raw_material_forecasting import page_reports
 from raw_material_forecasting import publisher_scorecard
 from raw_material_forecasting.market_basis import (
-    BASIS_LABEL, INCOTERM_LABEL, display_basis, geography_phrase)
+    BASIS_LABEL, INCOTERM_LABEL, basis_with_direction, display_basis, geography_phrase)
 from raw_material_forecasting.series_curation import basis_for, is_drawn, market_key, terms_named
 from raw_material_forecasting import mi_report
 from raw_material_forecasting import customer_reports
@@ -2440,7 +2440,19 @@ def _basis_namer(chemical: str, geography: str):
     28 September 2026: "A label is not pure cosmetic, nor is it a command to merge."
     """
     def name(value: str) -> str:
-        return display_basis(terms_named(chemical, geography, value))
+        # Not just "FOB" but "FOB (from Europe)". Stefan, 9 December 2026: "we need to make
+
+        # a more clear distinction between the price in Europe and from Europe. The INCO
+
+        # terms should say this." The market holds 3,943 CIF readings and 3,801 FOB
+
+        # against 451 DDP, so most of what a European selector offered was a flow across
+
+        # the border rather than a price anybody in Europe transacts at, and the three
+
+        # letters alone never said which.
+
+        return basis_with_direction(terms_named(chemical, geography, value), geography)
 
     return name
 

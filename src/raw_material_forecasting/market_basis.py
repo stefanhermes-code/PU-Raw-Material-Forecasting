@@ -175,6 +175,125 @@ def display_basis(value: object) -> str:
     return code
 
 
+# WHOSE PRICE IT IS. Stefan, 9 December 2026: "we need to make a more clear distinction between
+# the price in Europe and from Europe. The INCO terms should say this. When we talk FOB it is from
+# Europe, that means the Europe EXW prices must be lower... not only rely on sources but also on
+# common sense."
+#
+# `side_of` below answers which END of the journey a price is quoted at, which is what the store
+# needs to fill `origin` or `destination`. It does not answer the question a reader asks, and the
+# two are not the same question. Measured on the store that day, Europe held 3,943 CIF readings and
+# 3,801 FOB against 451 DDP - so most of what the application calls a European price is a trade
+# flow across Europe's border, not a price any European buyer or seller transacts at, and nothing
+# on any screen said so.
+#
+#   IN    what somebody in that market pays or is paid. EXW and FCA at a seller's gate there;
+#         FD, DEL, DAP, DPU, DAT, DDU and DDP delivered to a buyer there. The EUROPUR Western
+#         Europe DDP series is this, and so is the ICIS FD history.
+#   FROM  loaded in that market for somewhere else. FOB and FAS. The Comext isocyanate export leg
+#         is this: a European producer's netback, not a European buyer's price.
+#   INTO  landed there from somewhere else. CFR, CIF, CPT and CIP. The Comext import leg is this.
+IN = "in"
+FROM = "from"
+INTO = "into"
+
+WHOSE_PRICE: dict[str, str] = {
+    "EXW": IN, "FCA": IN,
+    "FAS": FROM, "FOB": FROM,
+    "CFR": INTO, "CIF": INTO, "CPT": INTO, "CIP": INTO, "C&F": INTO,
+    "DAP": IN, "DAT": IN, "DPU": IN, "DDU": IN, "DDP": IN, "FD": IN, "DEL": IN,
+    "DELIVERED": IN,
+}
+
+
+def whose_price_is_it(basis: str) -> str:
+    """IN, FROM or INTO - or "" for a basis that names no journey at all.
+
+    A regional assessment, a producer list price and an unstated term name no journey, and saying
+    "in Europe" of them would be inventing a fact about a reading that states none.
+    """
+    return WHOSE_PRICE.get(str(basis or "").strip().upper(), "")
+
+
+def market_phrase(basis: str, geography: str) -> str:
+    """"from Europe", "in Europe", "into Europe" - or "" where the terms do not say."""
+    whose = whose_price_is_it(basis)
+    where = str(geography or "").strip()
+    return f"{whose} {where}" if whose and where else ""
+
+
+# THE COST LADDER, which is the common sense the application did not have. Each term carries the
+# one before it plus a leg somebody pays for: EXW is the plant gate, FCA adds handing it to a
+# carrier, FOB adds the run to the port and loading, CFR adds the sea freight, CIF adds the
+# insurance, the delivered terms add the leg to the buyer's door, and DDP adds the duty.
+#
+# So within ONE market, one chemical and one month, a price on a lower rung cannot be dearer than a
+# price on a higher one. If European EXW reads above European FOB, one of them is wrong, and until
+# now nothing in the application would have said a word about it.
+#
+# Equal ranks are not an ordering: CFR and CPT are the same stack by different transport, and the
+# delivered terms differ by route rather than by cost.
+COST_RANK: dict[str, int] = {
+    "EXW": 0, "FCA": 1, "FAS": 2, "FOB": 3,
+    "CFR": 4, "CPT": 4, "C&F": 4, "CIF": 5, "CIP": 5,
+    "DAT": 6, "DPU": 6, "DAP": 6, "DDU": 6, "FD": 6, "DEL": 6,
+    "DDP": 7,
+}
+
+
+def value_is_a_number(value: object) -> bool:
+    """A missing price is not a disagreement about the order of two terms."""
+    try:
+        float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def terms_out_of_order(priced: dict) -> list[tuple[str, str]]:
+    """Pairs (cheaper_term, dearer_term) whose prices sit the wrong way round on the ladder.
+
+    `priced` is one chemical, one market and one period: {basis: price}. A pair is reported when the
+    term that should cost less is quoted at MORE than the term that should cost more. Terms of equal
+    rank, and terms the ladder does not know, are left alone rather than guessed at.
+
+    THE LADDER DOES NOT CROSS THE BORDER, and the first run of it proved why. Europe's Comext legs
+    for September 2026 are FOB 2,820 and CIF 2,277, and a ladder that ranked them together called
+    that an error. It is not one. The FOB leg is what Europe SOLD abroad and the CIF leg is what
+    Europe BOUGHT from abroad: two different cargoes going opposite ways, and nothing says the one
+    must cost less than the other.
+
+    So a pair is only compared where both terms quote the same side of the journey, which is what
+    `side_of` has always answered. EXW and FOB are both the seller's side, so Stefan's rule holds
+    between them - "when we talk FOB it is from Europe, that means the Europe EXW prices must be
+    lower" - and CFR against CIF, or DAP against DDP, holds on the buyer's side. A seller-side term
+    against a buyer-side term is two trades, not one ladder.
+
+    It reports; it does not refuse. A reading can be genuinely odd - a distressed cargo, a contract
+    struck months earlier - and the application's job is to put the question in front of a reader,
+    not to delete the evidence.
+    """
+    ranked = [(COST_RANK[code], code, float(price))
+              for code, price in ((str(raw or "").strip().upper(), value)
+                                  for raw, value in dict(priced).items())
+              if code in COST_RANK and value_is_a_number(price)]
+    out: list[tuple[str, str]] = []
+    for low_rank, low_code, low_price in ranked:
+        for high_rank, high_code, high_price in ranked:
+            if side_of(low_code) != side_of(high_code):
+                continue                       # two trades going opposite ways, not one ladder
+            if low_rank < high_rank and low_price > high_price:
+                out.append((low_code, high_code))
+    return sorted(set(out))
+
+
+def basis_with_direction(value: object, geography: str = "") -> str:
+    """The basis a reader should see, saying whether it is a price in, from or into that market."""
+    shown = display_basis(value)
+    phrase = market_phrase(str(value or ""), geography)
+    return f"{shown} ({phrase})" if phrase else shown
+
+
 # Which end of the journey a basis quotes the price at - and so which of a market identity's two
 # geography fields carries the meaning.
 #
