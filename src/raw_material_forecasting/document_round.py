@@ -249,7 +249,13 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
 
     # What was read is remembered by content, so the waiting list does not offer it again whatever
     # the file is called next time.
-    if new_developments or new_conditions:
+    #
+    # `outcome.prices` belongs in this test and was not in it. A Price Monitor is the one family
+    # that can yield prices and no development at all - the 3 December 2026 issue is four table
+    # rows and a page of coverage notes - and such a document was never marked read. It would be
+    # offered again the next night, and the night after that, storing the same prices each time.
+    # Nothing showed it because no round had ever stored a price.
+    if new_developments or new_conditions or outcome.prices:
         from raw_material_forecasting import document_identity as _identity
 
         store = _identity.load(data_dir)
