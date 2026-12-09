@@ -187,6 +187,46 @@ MATERIALS: tuple[Material, ...] = (
              legacy_source_id="comext_toluene_eu", forecast_targets=("TDI",)),
     Material("benzene", "Benzene", "29022000", "290220", "Benzene",
              legacy_source_id="comext_benzene_eu", forecast_targets=("PMDI", "PURE_MDI")),
+    # THE ISOCYANATES. Stefan, 9 December 2026, on Europe: "my concern is with the actual raw
+    # materials... go deeper, whatever it takes."
+    #
+    # Eleven materials were collected here and not one of them was an isocyanate: every feedstock
+    # and every polyester input, and neither of the two things he actually buys. Europe held 11
+    # readings of TDI, MDI and polyol in ninety days against China's 618.
+    #
+    # The reason it was missed is that TDI and MDI have no customs code of their own. They had one
+    # until 2008 - 29291010 "Methylphenylene diisocyanates" and 29291090 for the rest, 120 monthly
+    # points each, 1999 to 2008 - and from January 2009 Eurostat merged them into this single code.
+    # So there is no free official European TDI price and there is no free official European MDI
+    # price. There is one isocyanates line, and this is it: 213 months, January 2009 to September
+    # 2026, 6,000 to 20,000 t a month, far above the 100 t floor in every one of them.
+    #
+    # THE EXPORT LEG IS THE ONE THAT MEANS SOMETHING, and that was measured, not assumed. Against
+    # the EUROPUR Western Europe monthly series over their whole shared span:
+    #
+    #                              import CIF              export FOB
+    #     TDI WE DDP        r=+0.310 (151 mo)        r=+0.821, m/m r=+0.424
+    #     MDI WE DDP        r=+0.476 (149 mo)        r=+0.778, m/m r=+0.170
+    #     Polyol WE DDP     r=+0.175 (151 mo)        r=+0.502
+    #
+    # Europe is a net exporter of isocyanates - Covestro, BASF and BorsodChem make here and ship
+    # out - so the export unit value is what European producers actually realised, while the import
+    # leg is a thin lumpy inbound flow whose month-on-month moves carry nothing at all (-0.034
+    # against TDI). The export level has run between TDI WE DDP and MDI WE DDP all year, which is
+    # where a volume-weighted blend of the two belongs.
+    #
+    # It is a BASKET and it is filed as a feedstock rather than a raw material for that reason: a
+    # foam producer buys TDI or MDI, never "isocyanates". The code also carries HDI and IPDI, which
+    # Stefan deleted on 6 November as coatings materials - they are a small-volume tail here, not a
+    # reason to refuse the line, but they are in it.
+    Material("isocyanates", "Isocyanates", "29291000", "292910", "Isocyanates",
+             forecast_targets=("TDI", "PMDI", "PURE_MDI"),
+             limitation=("CN 29291000 is every isocyanate together. TDI and MDI had codes of their "
+                         "own only to December 2008 (29291010 and 29291090, 120 months each), and "
+                         "this is the merged line that replaced them, HDI and IPDI included. The "
+                         "export unit value is the informative leg - Europe is a net exporter - "
+                         "and tracks the published Western Europe TDI series at r=+0.82 over 151 "
+                         "months; the import leg does not (r=+0.31, and nothing month on month).")),
     # Not in the 13 October list; collected since 1 October 2026 on Stefan's earlier instruction and
     # kept so its history does not stop.
     Material("adipic_acid", "Adipic acid", "29171200", "291712", "Adipic acid, its salts and esters",

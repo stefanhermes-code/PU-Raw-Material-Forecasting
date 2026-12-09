@@ -65,6 +65,10 @@ _FEEDSTOCK_FAMILIES = {
     "PTA": "TEREPHTHALIC_ACID",
     "DIMETHYL TEREPHTHALATE": "DMT",
     "DMT": "DMT",
+    # Named here rather than left to the fallback, which returns the publisher's own spelling and
+    # would have stored the family as "Isocyanates" - mixed case, beside twenty-four
+    # UPPER_SNAKE families. It is the customs basket of CN 29291000, not a material anyone buys.
+    "ISOCYANATES": "ISOCYANATES",
     "NAPHTHA": "REFINERY_NAPHTHA",
     "CRUDE OIL": "CRUDE_OIL",
 }

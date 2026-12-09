@@ -51,6 +51,9 @@ DISPLAY_NAMES: dict[str, str] = {
     "MALEIC_ANHYDRIDE": "Maleic Anhydride",
     "TEREPHTHALIC_ACID": "Terephthalic Acid",
     "DMT": "Dimethyl Terephthalate",
+    # The EU customs basket, not a material anyone buys. Added 9 December 2026 with the Comext
+    # isocyanates line, which is the only free official European price that covers TDI and MDI.
+    "ISOCYANATES": "Isocyanates",
     "BENZENE": "Benzene",
     "TOLUENE": "Toluene",
     "PROPYLENE": "Propylene",

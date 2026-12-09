@@ -110,6 +110,13 @@ RAW_MATERIALS: tuple[str, ...] = (
 FEEDSTOCKS: tuple[str, ...] = (
     "BENZENE", "TOLUENE", "EO", "DIETHYLENE_GLYCOL", "ADIPIC_ACID", "ANILINE",
     "ETHYLENE_GLYCOL", "PHTHALIC_ANHYDRIDE", "MALEIC_ANHYDRIDE", "TEREPHTHALIC_ACID", "DMT",
+    # ISOCYANATES is here rather than in RAW_MATERIALS, and the distinction above is the reason:
+    # it explains the raw materials and nobody buys it. It is the EU customs code CN 29291000,
+    # every isocyanate in one line, because TDI and MDI have had no code of their own since 2008 -
+    # see app/trade/materials.py. Its export leg tracks the published Western Europe TDI series at
+    # r=+0.82 over 151 months, which is what it is for; it is not a TDI price and must never be
+    # offered as one.
+    "ISOCYANATES",
 )
 
 PRICED_FAMILIES: frozenset[str] = frozenset(
