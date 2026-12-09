@@ -40,8 +40,11 @@ Return every price observation the document states. One object per price, per re
 
 Rules, in order of importance:
 1. Never invent. Every field must come from the document. If the document does not state something,
-   use null. Do not infer a currency, an Incoterm, a date or a region from context or from another
-   row.
+   use null. Do not infer a currency, an Incoterm, a date or a region from the surrounding prose or
+   from another row.
+   A table's own column header is part of every row in that column, and is not another row. A
+   column headed "CNY/t" states that each price under it is in CNY per t; a column headed
+   "Price (USD/MT)" states USD and MT. Read the header for that row's currency and unit.
 2. Quote. Every object must carry "quote": the exact run of characters from the document that the
    price was read from, copied character for character. A row without a verbatim quote is discarded.
 3. A price range, such as a low and a high separated by a dash, is one observation: put the low in "price_low" and the high
@@ -97,7 +100,7 @@ def _document_text(document) -> str:
     return "\n".join(parts)[:MAX_CHARACTERS]
 
 
-def _normalise(raw: dict[str, Any], haystack: str) -> ProposedRow | None:
+def _normalise(raw: dict[str, Any], haystack: str, *, year: int | None = None) -> ProposedRow | None:
     """One answered object as a proposed row, or nothing if its quote is not in the document."""
     quote = str(raw.get("quote") or "").strip()
     if not quote or _flatten(quote) not in haystack:
@@ -109,7 +112,7 @@ def _normalise(raw: dict[str, Any], haystack: str) -> ProposedRow | None:
         value = str(raw.get(key) or "").strip()
         if value and value.lower() not in ("null", "none", "not stated", "n/a", "-"):
             values[field_name] = value
-    day = parse_day(str(raw.get("observation_date") or ""))
+    day = parse_day(str(raw.get("observation_date") or ""), year=year)
     if day:
         values["observation_date"] = day
     low = parse_number(str(raw.get("price_low") if raw.get("price_low") is not None else ""))
@@ -172,11 +175,16 @@ def rows_from_answer(answer: str, document) -> list[ProposedRow]:
     # statement on the day it is issued. Taken from the file name when that leads with one
     # ("2026-10-06 - Global PU Raw Material Price Monitor.docx"); still editable on screen.
     document_day = document_date(getattr(document, "name", "") or "")
+    # A report writes its periods without a year, because the year is in its own header: the
+    # Price Monitor of 3 December 2026 dates its four prices "end Nov" and "30 Nov". Those used
+    # to come back undated and fall through to the line below, which stamped them 3 December -
+    # a November price filed in December. The report's own year settles it.
+    document_year = int(document_day[:4]) if document_day else None
     out: list[ProposedRow] = []
     for index, raw in enumerate(payload.get("rows") or [], start=1):
         if not isinstance(raw, dict):
             continue
-        row = _normalise(raw, haystack)
+        row = _normalise(raw, haystack, year=document_year)
         if row is None:
             continue
         if not row.values.get("observation_date") and document_day:

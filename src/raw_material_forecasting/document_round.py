@@ -100,21 +100,45 @@ def event_of(name: str, text: str) -> str:
     return "Strait of Hormuz disruption" if "hormuz" in str(name or "").lower() else ""
 
 
-def _price_rows(document, file_name: str, document_reader, price_import) -> list[dict[str, Any]]:
-    """Every complete price the reader proposes, as the engine's rows.
+# The words `price_import.REQUIRED` uses, so a missing field reads as "no currency" and anything
+# else `ProposedRow` complains about reads as the sentence it already is.
+REQUIRED_FIELD_WORDS = frozenset({"chemical", "geography", "basis", "currency", "unit",
+                                  "observation_date", "price", "observation_type"})
 
-    A row the reader could not complete is left out and counted, not forced: an incomplete price is
-    a price with no market to sit in.
+
+def _price_rows(document, file_name: str, document_reader, price_import
+                ) -> tuple[list[dict[str, Any]], str]:
+    """Every complete price the reader proposes, and why the rest did not come.
+
+    A row the reader could not complete is left out, not forced: an incomplete price is a price
+    with no market to sit in. It used to be left out in silence too, and so did a reader with no
+    key and a reader that threw - three different endings, all of them `return []`, and the round
+    reported "0 prices" for every one of them.
+
+    Measured 9 December 2026, from the nightly log: 34 rounds, eight documents read between them,
+    and not one price ever stored. Every price that has ever reached the store from a report
+    reached it through the Import page, by hand, where a person can see the held-back rows and
+    what they are missing. The round could not say that anything had been held back at all, so
+    "0 prices" read exactly like a report that quoted none - which is what the 3 December Price
+    Monitor appeared to be, and it quotes four.
+
+    So the second return value is the sentence the run log needs. Empty when there is nothing to
+    say.
     """
-    if document_reader is None or not document_reader.configured():
-        return []
+    if document_reader is None:
+        return [], ""
+    if not document_reader.configured():
+        key = getattr(document_reader, "KEY_NAME", "OPENAI_API_KEY")
+        return [], (f"the price reader is not configured - {key} is not set in this environment - "
+                    "so its prices were not read at all")
     try:
         proposed = document_reader.read_rows(document)
-    except Exception:
-        return []
-    rows = []
+    except Exception as problem:
+        return [], f"the price reader failed: {type(problem).__name__}: {problem}"
+    rows, incomplete = [], []
     for row in proposed:
         if not row.ready:
+            incomplete.append(row)
             continue
         values = dict(row.values)
         values.update({
@@ -125,7 +149,27 @@ def _price_rows(document, file_name: str, document_reader, price_import) -> list
         values.setdefault("unit", units.MT)
         values.setdefault("packaging", "Not specified")
         rows.append(values)
-    return rows
+    if not proposed:
+        return rows, "the price reader found no price in it"
+    return rows, _why_incomplete(incomplete, len(proposed))
+
+
+def _why_incomplete(incomplete: list[Any], proposed: int) -> str:
+    """Which field held the rows back, named and counted, so the fix is obvious from the log."""
+    if not incomplete:
+        return ""
+    counted: dict[str, int] = {}
+    for row in incomplete:
+        for name in row.missing:
+            counted[name] = counted.get(name, 0) + 1
+        for problem in row.problems:
+            counted[problem] = counted.get(problem, 0) + 1
+    worst = ", ".join(f"{count} with no {name}" if name in REQUIRED_FIELD_WORDS else
+                      f"{count} where {name}"
+                      for name, count in sorted(counted.items(), key=lambda pair: -pair[1]))
+    return (f"{len(incomplete)} of {proposed} prices were not complete and wait for the Import "
+            f"page: {worst}")
+
 
 
 def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
@@ -189,10 +233,12 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
                 outcome.held_back.append((arrival.name, "its folder states no rights class, so its "
                                                         "prices wait for the Import page"))
             else:
-                rows = _price_rows(document, arrival.name, document_reader, price_import)
+                rows, why = _price_rows(document, arrival.name, document_reader, price_import)
                 if rows:
                     outcome.prices += _send_prices_by_issuer(
                         send_prices, arrival, rows, rights)
+                if why:
+                    outcome.held_back.append((arrival.name, why))
 
     if new_developments:
         added, _total = recorded.append(new_developments, data_dir)

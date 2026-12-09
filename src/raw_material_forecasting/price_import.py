@@ -180,8 +180,19 @@ def parse_number(text: str) -> float | None:
         return None
 
 
-def parse_day(text: str) -> str | None:
-    """A date as written, to an ISO day. Ambiguous day/month orders are refused rather than picked."""
+def parse_day(text: str, *, year: int | None = None) -> str | None:
+    """A date as written, to an ISO day. Ambiguous day/month orders are refused rather than picked.
+
+    `year` is the year of the document the date was read from, and it is used for one thing only:
+    a date that names a day and a month and no year at all. Reports write their periods that way
+    because the year is in their own header - the Price Monitor of 3 December 2026 dates its four
+    prices "East China / end Nov" and "China / 30 Nov" - and every one of those came back undated
+    and took the report's issue date instead. A November price stored on 3 December is not a
+    rounding error; it is the wrong month.
+
+    Nothing changes for a caller that does not pass a year, which is the hand-mapped import path:
+    there the covering email states the date and this must not guess at one.
+    """
     raw = str(text or "").strip()
     if not raw:
         return None
@@ -216,6 +227,11 @@ def parse_day(text: str) -> str | None:
             except ValueError:
                 continue
             return parsed.replace(day=position).date().isoformat()
+    # No year in the text, and the document knows its own. "30 Nov" and "end Nov" become the
+    # November of the report that wrote them; "19 November-3 December" is still a window and not
+    # a day, and still comes back None.
+    if year is not None and not re.search(r"\b(19|20)\d{2}\b", raw):
+        return parse_day(f"{raw} {int(year)}")
     return None
 
 
