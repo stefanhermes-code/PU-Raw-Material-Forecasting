@@ -52,6 +52,14 @@ Rules, in order of importance:
 4. Do not convert anything. Report the currency and the number as written.
 5. Ignore tables that are not prices: source registers, coverage summaries, announcement logs
    describing a change without stating a price level.
+6. A row states its date wherever it states it, which is often not a column of its own. A region
+   cell reading "East China / end Nov" gives the region AND the period: the observation_date for
+   that row is end November. Read it from whichever cell holds it, and put it in
+   "observation_date" rather than leaving that null.
+7. A date saying when somebody looked is not when the price held. "Retrieved on", "accessed",
+   "as of", "downloaded" and a report's own issue date describe the reading, not the market.
+   Never answer with one in "observation_date". If the row names no period at all, use null and
+   say so - a null is read correctly further on, and a wrong date is not.
 
 Fields per object:
   chemical          - the material as written, e.g. "Polyether polyol", "TDI", "Polymeric MDI"
@@ -119,9 +127,21 @@ def _normalise(raw: dict[str, Any], haystack: str, *, year: int | None = None) -
     high = parse_number(str(raw.get("price_high") if raw.get("price_high") is not None else ""))
     prices = [value for value in (low, high) if value]
     if prices:
-        # A range is one market with two ends. The midpoint is what a series carries, and the ends
-        # stay in the quote beside it so nothing is hidden.
+        # A range is one market with two ends. The midpoint is what a series carries.
         values["price"] = sum(prices) / len(prices)
+        # THE ENDS, AS NUMBERS - NOT ONLY AS PROSE INSIDE THE QUOTE.
+        # This used to stop at the midpoint, on the reasoning that the ends "stay in the quote
+        # beside it so nothing is hidden". They were hidden: the quote is free text, and no chart,
+        # no band and no query can read a number out of it. The store has carried `price_low` and
+        # `price_high` the whole time - 13,826 ICIS readings use them, and the import path already
+        # maps them to `price_min` and `price_max` - so the ends were being dropped on the one
+        # step between a reader that reads them and a store that wants them.
+        # Measured 13 December 2026: every one of the 81 hand-imported readings in the store had
+        # both ends null. The 3 December Price Monitor quotes pure MDI China at 20,200-20,600 and
+        # the model returned both; 20,400 was stored alone, and the width of that market - how
+        # far apart the ends were - was gone. A midpoint read back later looks like a firm price.
+        values["price_low"] = min(prices)
+        values["price_high"] = max(prices)
     kind = str(raw.get("observation_type") or "").strip()
     # A published price is a market price unless the document says it is something else. The model
     # is told to name a kind only when the document makes it plain, which it almost never does, so
@@ -161,6 +181,37 @@ def _flatten(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+def stated_day(document) -> str:
+    """The day the document says it was written, or "" when it says nothing.
+
+    WHY THIS COMES BEFORE THE FILE NAME. A row the model dated null falls back to the document's
+    own day, and that used to be read from the file name alone. A file name is when the report was
+    issued or retrieved; it is not when the prices in it held.
+
+    Measured 13 December 2026 on "2026-12-03 - Global PU Raw Material Price Monitor.docx". The
+    model returned observation_date null for three of its four prices - correctly, because their
+    period is written inside the region cell, "East China / end Nov", not in a date column. The
+    fallback then stamped all three 3 December. The document itself says, in as many words:
+
+        All observations below were retrieved on 3 December. Publication date: 30 November 2026.
+
+    and lists both its sources as 30 November. The fourth row, "China / 30 Nov", was dated 30
+    November and was right. So an end-November price was filed in December, three times, and
+    `supply_conditions.day_of_document` could have said 30 November all along - the register has
+    been caching exactly that for this file since the night it arrived.
+
+    Imported here rather than at the top of the module to keep the price reader free of the
+    supply-conditions import chain, which is the same reason `document_identity` takes its day
+    reader as an argument.
+    """
+    try:
+        from raw_material_forecasting import supply_conditions
+        return supply_conditions.day_of_document(document) or ""
+    except Exception:
+        # A document whose day cannot be read is not a document that cannot be priced.
+        return ""
+
+
 def rows_from_answer(answer: str, document) -> list[ProposedRow]:
     """The model's answer as proposed rows, with every unquoted row dropped.
 
@@ -171,14 +222,19 @@ def rows_from_answer(answer: str, document) -> list[ProposedRow]:
     except json.JSONDecodeError as exc:
         raise ReaderUnavailable(f"the reader's answer was not readable: {exc}") from exc
     haystack = _flatten(_document_text(document))
-    # A price the document quotes without its own date carries the document's date: a report is a
-    # statement on the day it is issued. Taken from the file name when that leads with one
-    # ("2026-10-06 - Global PU Raw Material Price Monitor.docx"); still editable on screen.
-    document_day = document_date(getattr(document, "name", "") or "")
+    # A price the document quotes without its own date carries the document's day: what the report
+    # says about itself first, and only then the date its file name leads with
+    # ("2026-10-06 - Global PU Raw Material Price Monitor.docx"). Still editable on screen.
+    document_day = stated_day(document) or document_date(getattr(document, "name", "") or "")
     # A report writes its periods without a year, because the year is in its own header: the
-    # Price Monitor of 3 December 2026 dates its four prices "end Nov" and "30 Nov". Those used
-    # to come back undated and fall through to the line below, which stamped them 3 December -
-    # a November price filed in December. The report's own year settles it.
+    # Price Monitor of 3 December 2026 dates its four prices "end Nov" and "30 Nov". The report's
+    # own year settles those.
+    # That year was added when this was first chased, and it was not enough. The model never
+    # answered "end Nov" at all: the period sits inside the region cell, nothing told the model a
+    # date could live there, so it answered null - correctly - and three prices fell through to
+    # the line below and were stamped with the file name, 3 December. Both halves are fixed now:
+    # rules 6 and 7 tell the model where a date hides and which dates are not one, and
+    # `stated_day` reads what the report says about itself before anybody reads its file name.
     document_year = int(document_day[:4]) if document_day else None
     out: list[ProposedRow] = []
     for index, raw in enumerate(payload.get("rows") or [], start=1):
