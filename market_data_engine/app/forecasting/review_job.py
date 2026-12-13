@@ -257,6 +257,21 @@ def feature_rows(session_factory, chemical: str, *, until: date) -> dict[str, li
             for day, count in sorted(counts.items()):
                 out[key].append({"observation_date": day, "native_price": float(count),
                                  "available_from": day})
+    # Installed capacity as numbers, beside the counts of events. An event count says something
+    # happened at a plant; these say what the market's installed capacity then WAS - nameplate,
+    # what was added in the last 30 to 365 days, what is still in the pipeline. Worked out from
+    # the reconciled rosters and their change history, which are files, so no query is added.
+    # Nothing is offered for a chemical whose rosters have never changed: a constant predicts
+    # nothing. (CR, 13 December 2026.)
+    try:
+        from app.paths import repo_path
+        from raw_material_forecasting.structural_reconciliation import capacity_feature_rows
+
+        for key, rows in capacity_feature_rows(
+                chemical, until=until, directory=repo_path("data", "market_intelligence")).items():
+            out[key] = rows
+    except Exception:       # noqa: BLE001 - a forecast is never lost for want of a roster
+        logging.getLogger(__name__).exception("capacity features could not be built for %s", chemical)
     return dict(out)
 
 

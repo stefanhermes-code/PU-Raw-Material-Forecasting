@@ -1567,6 +1567,41 @@ def horizon_block(horizon: Horizon) -> str:
 # went. Nameplate is the standard basis for a capacity roster; naming it once, above the numbers,
 # is enough.
 CAPACITY_HEADING = "### Nameplate Capacity"
+CHANGES_HEADING = "#### Capacity changes"
+
+
+def changes_block(changes: list[dict]) -> str:
+    """Why a capacity figure is what it is: each change, and the evidence it was made on.
+
+    "BASF, Geismar | 400 to 600 kt/yr | Updated from confirmed capacity event | 11 Nov 2026", and
+    under it what was reported. A roster that changed overnight with nothing on the page to say
+    why is a number a reader has no reason to trust (CR, 13 December 2026).
+
+    The evidence is HTC Global's own wording of the event, cleaned of sourcing exactly as every
+    signal on this page is. The document it was read from is in the history file and is not
+    printed here: nobody is named on a customer's page.
+    """
+    from . import structural_reconciliation as structural
+
+    rows = []
+    for change in changes:
+        plant = ", ".join(part for part in (change.get("company"), change.get("site")) if part)
+        day = _date_or_none(change.get("effective_date")) or _date_or_none(change.get("reconciled_at"))
+        what, why = structural.change_line(change)
+        said = register.source_free(change.get("headline", ""))
+        if register.names_a_source(said):
+            said = ""
+        more = len([d for d in str(change.get("supporting_documents") or "").split("; ") if d])
+        trail = (f"<details><summary>Evidence</summary><div class=\"mi-ctx\">{_escape(said)}"
+                 + (f" Confirmed by {more} further {'report' if more == 1 else 'reports'}." if more else "")
+                 + (f" Recorded as: {_escape(change.get('evidence_type', '').lower())}."
+                    if change.get("evidence_type") else "")
+                 + " Nameplate capacity; the operating rate is not stated.</div></details>") if said else ""
+        rows.append(f'<tr><td>{_escape(plant)}</td><td class="n" style="white-space:nowrap">'
+                    f"{_escape(what)}</td><td>{_escape(why)}{trail}</td>"
+                    f'<td class="mi-date">{_escape(day.strftime("%d %b %Y") if day else "")}</td></tr>')
+    return ('<div class="mi-card"><table><thead><tr><th>Plant</th><th class="n">kt/yr</th>'
+            "<th>Why</th><th>When</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
 
 # The dated signals had a table and no heading of their own, so the section read as one long list
 # under Impact with nothing saying where the conclusion stopped and the evidence began (Stefan,
@@ -1735,6 +1770,11 @@ def page_blocks(plants: list[Plant], pipeline: list[PipelinePlant], signals=None
         blocks += ["### Current Market Situation",
                    headline_block(plants, pipeline, geography), owner_block(plants),
                    CAPACITY_HEADING, plant_block(plants, geography)]
+        from . import structural_reconciliation as structural
+
+        changes = structural.changes_for(directory, chemical=chemical, geography=geography)
+        if changes:
+            blocks += [CHANGES_HEADING, changes_block(changes)]
     # Impact sits at the top of Market Signals, above the table it is worked out from, so a reader
     # gets the conclusion first and the detail underneath (Stefan, 22 September 2026). No Type legend.
     blocks += ["### Market Signals", "#### Impact"]

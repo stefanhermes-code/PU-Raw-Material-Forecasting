@@ -72,10 +72,14 @@ class Outcome:
     # said so from the start; the round that runs without a person did not, and the round is the
     # one nobody is watching.
     missing: list[tuple[str, str]] = field(default_factory=list)
+    # What the new developments changed in the capacity rosters and pipelines, in one line.
+    structural: str = ""
 
     def lines(self) -> list[str]:
         out = [f"{self.read} documents read: {self.developments} developments, "
                f"{self.conditions} chain readings, {self.prices} prices, {self.events} events."]
+        if self.structural:
+            out.append(f"  {self.structural}")
         for name, where in self.missing:
             out.append(f"  NOT WATCHED: {name} is not at {where} - nothing in it can be read.")
         if self.ungraded:
@@ -246,6 +250,14 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
     if new_developments:
         added, _total = recorded.append(new_developments, data_dir)
         outcome.developments = added
+        # What happened is stored; now what it makes true. A confirmed, completed expansion in
+        # tonight's reports reaches the capacity roster tonight (CR, 13 December 2026). It cannot
+        # fail the round: `run` never raises, and the register above is already written.
+        from raw_material_forecasting import structural_reconciliation as _structural
+
+        settled = _structural.run(data_dir)
+        if settled.error or settled.applied or settled.review:
+            outcome.structural = settled.summary()
     if new_conditions:
         added, _total = supply_conditions.append(new_conditions, data_dir)
         outcome.conditions = added

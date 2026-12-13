@@ -5439,6 +5439,7 @@ def _tell_the_engine(rows, *, document: str) -> str:
     from raw_material_forecasting.market_data_engine_client import (
         ImportRefused, MarketDataEngineUnavailable)
 
+    _settle_the_structure()
     events = bridge.to_events(rows, document=document)
     if not events:
         return ""
@@ -5450,6 +5451,31 @@ def _tell_the_engine(rows, *, document: str) -> str:
     stored, already = result.get("stored", 0), result.get("already_held", 0)
     return (f"{stored} went to the forecaster"
             + (f", {already} were already there" if already else ""))
+
+
+def _settle_the_structure() -> None:
+    """Carry what was just stored into the capacity rosters and pipelines, and say what moved.
+
+    The register says what happened; the rosters say what is now true. Until 13 December 2026
+    nothing connected them, and BASF Geismar stood at 400 kt on the Market Intelligence page a
+    month after the register held its inauguration at 600. Called from the one place every import
+    on this page passes through. `run` never raises, so this cannot cost anybody their import.
+    """
+    from raw_material_forecasting import structural_reconciliation as structural
+    from raw_material_forecasting.market_intelligence import DATA_DIR
+
+    settled = structural.run(DATA_DIR)
+    if settled.error:
+        st.warning(settled.summary())
+    for change in settled.applied:
+        if change.disposition == structural.TEMPORARY_UNAVAILABLE_CAPACITY:
+            continue
+        st.info(f"Capacity record updated: {change.company} {change.site}, "
+                f"{structural.change_words(change.disposition, change.old_kt, change.new_kt)}.")
+    if settled.review:
+        st.info(f"{len(settled.review)} structural "
+                f"{'event needs' if len(settled.review) == 1 else 'events need'} a decision. "
+                "They are under Open questions.")
 
 
 _OUTCOME = "import_outcome"
@@ -7166,6 +7192,84 @@ _SHOWING = {"Being worked": "OPEN", "Explained": "EXPLAINED", "Named": "RESOLVED
 _FREE = ("ROSTER", "OUR_PRICES", "OUR_EVENTS")
 
 
+def _render_structural_review() -> None:
+    """Confirmed capacity events that could not be placed safely, and the form that places them.
+
+    Structural reconciliation writes a capacity record only where the evidence is confirmed and
+    clear. Everything else it will not guess at lands here, each with the exact thing that
+    stopped it: two reports disagreeing, a site not named, a figure that may be a group total.
+    A row is clicked, a decision is given, and the reconciliation is run again there and then -
+    no file is edited by hand (CR, 13 December 2026).
+
+    Shown above the engine's cases and before the engine is asked for anything, because these are
+    files beside the application and are still there when the engine is not.
+    """
+    from raw_material_forecasting import structural_reconciliation as structural
+    from raw_material_forecasting.market_intelligence import DATA_DIR
+
+    told = st.session_state.pop("structural_review_outcome", None)
+    if told:
+        st.success(told)
+    waiting = structural.load_review(DATA_DIR, open_only=True)
+    if not waiting:
+        return
+    st.markdown(f"**Capacity records - {len(waiting)} waiting for a decision**")
+    st.caption("A confirmed structural event that could not be applied to a capacity record "
+               "automatically. Click a row to decide it. Nameplate capacity only - nothing here "
+               "says what a plant is actually producing.")
+    frame = pd.DataFrame([
+        {"Raised": row.get("opened_on", ""),
+         "Market": " / ".join(part for part in (row.get("chemical"), row.get("geography")) if part),
+         "Plant": " ".join(part for part in (row.get("company"), row.get("site")) if part),
+         "What stops it": row.get("question", "")}
+        for row in waiting])
+    picked = st.dataframe(frame, hide_index=True, width="stretch", on_select="rerun",
+                          selection_mode="single-row", key="structural_review_table")
+    chosen = list(getattr(getattr(picked, "selection", None), "rows", []) or [])
+    if not chosen or chosen[0] >= len(waiting):
+        return
+    item = waiting[chosen[0]]
+    if item.get("headline"):
+        st.markdown(f"> {item['headline']}")
+        st.caption(" - ".join(part for part in (item.get("event_date"), item.get("document")) if part))
+    if item.get("event_type") == "RECONCILIATION_ERROR":
+        if st.button("Clear and run again", key="structural_review_clear"):
+            structural.answer_review(DATA_DIR, item["key"], answer="DISMISS")
+            st.session_state["structural_review_outcome"] = structural.run(DATA_DIR).summary()
+            st.rerun()
+        return
+    plants = {f"{market.slug}|{row.get('plant', '').strip()}":
+              f"{market.chemical} {market.geography} - {row.get('plant', '').strip()} "
+              f"({row.get('kt', '')} kt today)"
+              for market in structural.load_markets(DATA_DIR).values() for row in market.capacity}
+    names = sorted(plants, key=lambda key: plants[key])
+    likely = next((index for index, key in enumerate(names)
+                   if item.get("company") and item.get("site")
+                   and key.endswith(f"|{item['company']}, {item['site']}")), 0)
+    with st.form("structural_review_form"):
+        decision = st.radio("Decision", ["Apply to the capacity record",
+                                         "Dismiss - it changes no capacity record"],
+                            key="structural_review_decision")
+        plant = st.selectbox("Plant", names, index=likely, format_func=lambda key: plants[key],
+                             key="structural_review_plant")
+        kt = st.text_input("Nameplate capacity now, kt/year (0 closes the plant)",
+                           value=item.get("proposed_kt", ""), key="structural_review_kt")
+        note = st.text_input("Why", key="structural_review_note")
+        if st.form_submit_button("Record the decision", type="primary"):
+            applying = decision.startswith("Apply")
+            try:
+                figure = float(str(kt).replace(",", "")) if applying else 0.0
+            except ValueError:
+                st.error("The capacity has to be a number of kt per year.")
+                return
+            structural.answer_review(DATA_DIR, item["key"],
+                                     answer="APPLY" if applying else "DISMISS",
+                                     plant=plant if applying else "",
+                                     kt=f"{figure:g}" if applying else "", note=note)
+            st.session_state["structural_review_outcome"] = structural.run(DATA_DIR).summary()
+            st.rerun()
+
+
 def render_investigation() -> None:
     """The cases, and the controls to work them.
 
@@ -7188,6 +7292,7 @@ def render_investigation() -> None:
         "exists at all - and carries five kinds of question generated from that. A case ends "
         "named, narrowed to a stated few, or explained. There is no ending that says nothing."
     )
+    _render_structural_review()
     client = MarketDataEngineClient(MARKET_DATA_ENGINE_URL, timeout=4.0)
     try:
         cases = client.investigation_cases()
@@ -7705,12 +7810,19 @@ def _open_questions_waiting() -> int:
     """How many cases on the data nobody has worked yet. A number, so Platform Admin can ask for
     it without importing the engine client - which `test_admin_ui..._isolated_from_step6` forbids
     and should go on forbidding."""
+    # Counted first and added whatever the engine says: the structural questions are files
+    # beside the application, and they wait whether or not the engine is answering.
+    from raw_material_forecasting import structural_reconciliation as structural
+    from raw_material_forecasting.market_intelligence import DATA_DIR
+
+    structural_waiting = structural.open_reviews(DATA_DIR)
     try:
         cases = MarketDataEngineClient(MARKET_DATA_ENGINE_URL, timeout=1.5).investigation_cases()
     except MarketDataEngineUnavailable:
-        return 0
-    return sum(1 for case in cases
-               if str(case.get("status") or "").upper() not in {"CLOSED", "RULED_OUT"})
+        return structural_waiting
+    return structural_waiting + sum(
+        1 for case in cases
+        if str(case.get("status") or "").upper() not in {"CLOSED", "RULED_OUT"})
 
 
 def _markets_held_for_platform_admin() -> list[tuple[str, str, bool]] | None:
