@@ -34,6 +34,33 @@ KEY_NAME = "OPENAI_API_KEY"
 # Enough of a long report to hold its price tables; a monitor document runs to a few thousand words.
 MAX_CHARACTERS = 120_000
 
+# WHERE A ROW SAYS ITS GEOGRAPHY, AND WHAT KIND OF PRICE IT IS.
+# Rules 6 and 7 were written for the date, and the geography is the same fault one field along.
+# Measured 14 December 2026 on the 3 December Price Monitor. Its four table rows were read and
+# stored; a fifth price sits in the prose of section 6:
+#
+#     PUdaily (30 November, secondary market reporting) lists Covestro Shanghai December TDI
+#     opening guidance at CNY 16,700/t. ... This is opening guidance, not achieved pricing.
+#
+# The model quoted that sentence, read the number, the currency, the unit and the period, and
+# answered geography null. `missing` came back as exactly ('geography',) - every other required
+# field was already filled, basis by `canonical_basis` and the kind by `kind_of` - so one field
+# held the whole price back. Rule 1 was doing it: it forbids reading a region out of the prose
+# around a row, and nothing said that a row WHICH IS a sentence has that sentence as its own text.
+# Rule 8 says it.
+#
+# The kind had to be settled in the same change, because filling the geography alone would have
+# landed Covestro's guidance as `assessed` - the published headline line - next to PUdaily's
+# actual East China market price. `price_kinds` keeps `ask` for exactly this ("a posting or an
+# offer; nobody traded on it -> never published"), and the list of kinds in this prompt was still
+# six of the pre-collapse seven, long after migration 0058 took the store to four. `kind_of` maps
+# the old names through `WAS`, so nothing was broken by it; it simply never gave the model a word
+# for what this number is.
+#
+# The other half of the fix is in the engine: `app/domain/origin.national` folded "Shandong,
+# China" to China and left a bare "Shandong" alone, so the store holds one POLYETHER_POLYOL market
+# called Shandong with a single reading in it. Without that half this row would land under a
+# market called Shanghai, joined to nothing, which is the same thing again.
 INSTRUCTIONS = """You are reading a document for a polyurethane raw-material price database.
 
 Return every price observation the document states. One object per price, per region, per date.
@@ -60,20 +87,33 @@ Rules, in order of importance:
    "as of", "downloaded" and a report's own issue date describe the reading, not the market.
    Never answer with one in "observation_date". If the row names no period at all, use null and
    say so - a null is read correctly further on, and a wrong date is not.
+8. A row read out of a sentence takes its fields from that sentence, geography included. A place
+   named there is that row's geography even when it is written as part of a producer's or a
+   plant's name: "lists Covestro Shanghai December TDI opening guidance at CNY 16,700/t" states
+   Shanghai. That is the row's own text, not the prose around it, so rule 1 does not forbid it.
+   Answer null only where the sentence names no place at all.
 
 Fields per object:
   chemical          - the material as written, e.g. "Polyether polyol", "TDI", "Polymeric MDI"
   grade             - grade or specification if stated, else null
-  geography         - the region or country as written
+  geography         - the region, country or place as written, a place named inside the row's
+                      own sentence included (rule 8)
   basis             - the Incoterm or delivery term if stated, else null
   observation_date  - as written, e.g. "Aug 2026", "30 Sep 2026"
   currency          - the currency code as written
   unit              - the unit as written, exactly as the document spells it
   price_low         - number only, no separators
   price_high        - number only, no separators
-  observation_type  - one of: market_price, contract_price, transaction_price, producer_price,
-                      formula_based, quarterly_average. Choose only if the document makes it plain,
-                      else null.
+  observation_type  - what kind of price it is, one of:
+                        assessed  a publisher's assessment of the market
+                        contract  a price agreed between a buyer and a seller
+                        deal      a trade that happened
+                        ask       a posting, a list price, an offer or opening guidance; a number
+                                  nobody has traded on
+                      "Opening guidance", "list price", "posting", "offer" and "announced increase"
+                      are asks however firmly they are written, and a document that calls a number
+                      guidance rather than achieved pricing has made the kind plain. Choose only if
+                      the document makes it plain, else null.
   publisher         - who published the price, if the document says
   quote             - the verbatim text
 

@@ -90,6 +90,41 @@ def _clean(value: str | None) -> str:
 # these, and nothing else that is itself a market, is that country's market.
 SUB_NATIONAL: tuple[str, ...] = ("China",)
 
+# THE PLACE WITHOUT ITS COUNTRY.
+# `SUB_NATIONAL` catches a label that spells the country out - "Shandong, China", "NE China",
+# "China; seller Nanjing Waien". It cannot catch a label that names the place and nothing else,
+# because there is no country word in it to find. Measured 14 December 2026 over every geography
+# the store holds: one market called **Shandong**, POLYETHER_POLYOL CNY/MT UNSPECIFIED assessed,
+# holding a single `import_chemanalyst` reading of 10,400 from 18 November - while the identity it
+# belongs to, the same eight fields with China in place of Shandong, sits beside it with eight
+# readings. A province had minted a market, exactly as "Shandong, China" used to before 22 October
+# 2026, and the fold written to stop that walked past it.
+#
+# What brought it up is the other end of the same change: the 3 December Price Monitor quotes
+# Covestro's December TDI opening guidance for Shanghai, the reader now reads "Shanghai" out of
+# that sentence (`document_reader` rule 8), and a Shanghai that does not fold is a second Shandong.
+#
+# These are the 31 province-level divisions of mainland China - a closed set, not a list of
+# permitted geographies - plus the cities `national`'s own docstring already names as shapes seen
+# in the wild. Hong Kong, Macau and Taiwan are deliberately absent: they are separate customs
+# territories and the store prices Taiwan as a market of its own. A place not named here is
+# returned unchanged and still mints its market, which is what a fold does when it does not know
+# something, so adding this can only join readings that belong together.
+SUB_NATIONAL_PLACES: dict[str, str] = {
+    place: "China" for place in (
+        # Provinces
+        "anhui", "fujian", "gansu", "guangdong", "guizhou", "hainan", "hebei", "heilongjiang",
+        "henan", "hubei", "hunan", "jiangsu", "jiangxi", "jilin", "liaoning", "qinghai",
+        "shaanxi", "shandong", "shanxi", "sichuan", "yunnan", "zhejiang",
+        # Autonomous regions
+        "guangxi", "inner mongolia", "nei mongol", "ningxia", "tibet", "xizang", "xinjiang",
+        # Municipalities under the central government
+        "beijing", "chongqing", "shanghai", "tianjin",
+        # Cities a Chinese publisher prints in place of the province, named in `national` above
+        "linyi", "nanjing",
+    )
+}
+
 
 def _words(value: str) -> set[str]:
     """The words of a label, split on anything that is not a letter or a digit.
@@ -108,6 +143,10 @@ def national(value: str | None, source_id: str | None = None) -> str:
     from `SUB_NATIONAL` folds to that country, which is what catches the shapes a reader lifts out
     of a document: "Shandong, China", "Shandong / Linyi, China", "NE China",
     "China; seller Nanjing Waien". Each of those opened a market of its own before 22 October 2026.
+
+    A label that names no country at all folds through `SUB_NATIONAL_PLACES`, which holds China's
+    province-level divisions: a bare "Shandong" or "Covestro Shanghai" is the Chinese market, and
+    before 14 December 2026 it was a market of its own with one reading in it.
 
     A label naming none of them, or naming two, is returned unchanged: this widens a fold that
     already existed, and it is not a list of permitted geographies. A market this application has
@@ -128,6 +167,17 @@ def national(value: str | None, source_id: str | None = None) -> str:
     named = [country for country in SUB_NATIONAL if country.upper() in words]
     if len(named) == 1 and cleaned.upper() != named[0].upper():
         return named[0]
+    # No country word in the label. A place named in it without its country says the country just
+    # as plainly: "Shandong" is China, and so is "Covestro Shanghai". Folded only where the places
+    # named belong to ONE country, so a label naming places in two of them is left alone. A label
+    # pairing a listed place with one that is NOT listed - "Shanghai to Rotterdam" - still folds to
+    # China, and that is the right answer to the wrong question: a route does not belong in
+    # `market_geography` at all, it belongs in origin and destination, which is what `derive` is
+    # for. Nothing in the store has ever held one.
+    countries = {country for place, country in SUB_NATIONAL_PLACES.items()
+                 if _words(place) <= words}
+    if len(countries) == 1:
+        return countries.pop()
     return cleaned
 
 

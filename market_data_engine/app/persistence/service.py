@@ -53,6 +53,33 @@ def _same_moment(held: datetime | None, offered: datetime | None) -> bool:
     return held == offered
 
 
+def _range_of(data) -> tuple[float | None, float | None]:
+    """The published low and high of one reading, or (None, None) where none was printed.
+
+    This records what arrived and decides nothing. Null means "no range given", never "the range
+    was zero" - the model says so where the columns are declared - so a record carrying no ends
+    gets two nulls, never two copies of the midpoint. Whether a single printed number is its own
+    low and high is the READER'S call, made where the document is read, and `document_reader` says
+    it is; a record that carries only one end keeps that end and leaves the other null, because
+    half a range is what the publisher printed and the missing half is not ours to supply.
+    The live store holds all three shapes from ICIS alone: 13,565 real ranges, 258 with equal ends
+    and 727 with none.
+
+    A pair that reads high to low is returned in the order it was given. This does not silently
+    swap them: `document_reader` already holds such a row back as "the range reads high to low",
+    and a connector that sends one should be visible in the store rather than tidied up here.
+    """
+    def _number(value):
+        if value is None or value == "":
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    return _number(data.get("price_low")), _number(data.get("price_high"))
+
+
 def _moment_key(moment):
     """A stored moment as a dictionary key, whatever shape the record spelled it in.
 
@@ -408,6 +435,22 @@ class PersistentMarketDataService:
             ]
         )
         price = float(record.data["price"])
+        # THE ENDS OF THE RANGE, ON THE SAME BASIS AS `price`.
+        # `price_observation.price_low` and `price_high` have been in the store and in the model
+        # since the range columns were added, `app/fx/in_every_currency.py` converts them, and
+        # `app/main.py` serves them - and NOTHING on this path ever wrote one. The reader carries
+        # them (v2.30), `app/importing/service.py` copies the whole confirmed row into
+        # `record.data`, `app/persistence/cloud_service.py` maps them for the Supabase REST store;
+        # the local SQLAlchemy writer below, which is the path every reading of the Test
+        # Environment store takes and therefore the path the nightly round takes, built its
+        # `PriceObservationModel` without them.
+        # Measured 14 December 2026, after the fifth price of the 3 December Price Monitor was
+        # imported through the running engine: it arrived with low and high set, it was stored,
+        # and both came back null. 78 of the store's 82 hand-imported readings have no ends, and
+        # the four that do are the ones repaired by hand on 13 December. So v2.30 fixed the
+        # reader and the ends were dropped one step further on, which is the same shape as the
+        # fault v2.30 was about.
+        low, high = _range_of(record.data)
         # One market, one datapoint per period, across frequencies (Stefan, 13 October 2026). An
         # annual figure stands only for a year the same market's monthly figures do not cover; a
         # monthly figure arriving later takes the year over and the annual one is removed.
@@ -478,6 +521,10 @@ class PersistentMarketDataService:
                                       month=record.data.get("observation_month"),
                                       old=existing.price, new=price, record=record)
             existing.price = price
+            # A restated figure restates its range. Leaving the old ends beside a new midpoint
+            # would describe a band the publisher no longer prints.
+            existing.price_low = low
+            existing.price_high = high
             existing.evidence_id = evidence.content_hash
             existing.available_from = available_from
             existing.publication_date = record.publication_date
@@ -496,6 +543,8 @@ class PersistentMarketDataService:
             available_from=available_from,
             weight=evidence_weight(reliability_level, complete),
             currency=str(identity.currency or "").strip().upper(),
+            price_low=low,
+            price_high=high,
         )
         session.add(fresh)
         # Not flushed. The insert goes with the next flush the run makes, in one statement with

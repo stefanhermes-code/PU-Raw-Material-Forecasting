@@ -7242,7 +7242,7 @@ def _render_structural_review() -> None:
               f"{market.chemical} {market.geography} - {row.get('plant', '').strip()} "
               f"({row.get('kt', '')} kt today)"
               for market in structural.load_markets(DATA_DIR).values() for row in market.capacity}
-    names = sorted(plants, key=lambda key: plants[key])
+    names = _alphabetical(plants, lambda key: plants[key])
     likely = next((index for index, key in enumerate(names)
                    if item.get("company") and item.get("site")
                    and key.endswith(f"|{item['company']}, {item['site']}")), 0)
