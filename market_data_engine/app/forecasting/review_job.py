@@ -66,11 +66,19 @@ def _features_for(chemical: str) -> frozenset[str]:
         try:
             _ROUTE_GRAPH = load_graph()
         except Exception:        # pragma: no cover - no seed, so only the market's own features
+            # Said once per process, and loudly. This fallback ran on every forecast for weeks and
+            # nobody could tell, because it answered instead of failing (14 December 2026).
+            global _ROUTE_GRAPH_MISSING_SAID
+            if not _ROUTE_GRAPH_MISSING_SAID:
+                _ROUTE_GRAPH_MISSING_SAID = True
+                log.exception("the chemical-route seed could not be read; every market gets its own "
+                              "features only and none of its feedstocks'")
             return frozenset({code})
     return frozenset({code, *(one.chemical for one in _ROUTE_GRAPH.upstream_candidates(code))})
 
 
 _ROUTE_GRAPH = None
+_ROUTE_GRAPH_MISSING_SAID = False
 
 # Event kinds that describe the chain, or an input to all of it, rather than one chemical. An event
 # of one of these kinds with no material reaches every market; anything else with no material

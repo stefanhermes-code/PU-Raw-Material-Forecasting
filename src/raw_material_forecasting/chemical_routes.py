@@ -388,16 +388,36 @@ class ChemicalRouteGraph:
 DEFAULT_SEED = Path("data/config/chemical_routes_v1_1.json")
 
 
+def seed_path(path: Path | str = DEFAULT_SEED) -> Path:
+    """Where the seed is, whichever folder the caller was started in.
+
+    `DEFAULT_SEED` is relative, so it was only ever found by a process started in the project
+    folder. The engine, the nightly forecast run and the review are all started in
+    `market_data_engine`, one folder down, where there is no `data/config`. `review_job` caught the
+    error and fell back to "this chemical only", so every forecast was handed its own features and
+    none of its feedstocks': measured 14 December 2026, PMDI got 9 feature series from that folder
+    and 131 from the one above, benzene's 9,499 rows among the missing.
+
+    A relative path that is not there from the working folder is looked for beside the code. One
+    given absolutely, or one that exists, is used as it stands.
+    """
+    path = Path(path)
+    if path.is_absolute() or path.exists():
+        return path
+    beside_the_code = Path(__file__).resolve().parents[2] / path
+    return beside_the_code if beside_the_code.exists() else path
+
+
 def load_raw_materials(path: Path | str = DEFAULT_SEED) -> tuple[str, ...]:
     """The chemicals the seed declares as raw materials HTC forecasts."""
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    payload = json.loads(seed_path(path).read_text(encoding="utf-8"))
     return tuple(str(code) for code in payload.get("raw_materials", ()))
 
 
 def load_seed(path: Path | str = DEFAULT_SEED) -> tuple[list[ChemicalNode], list[RouteEdge]]:
     """Read the governed seed. The seed is a file, not hand-entry: 119 edges typed into a form is an
     error factory, and a file is reviewable in a diff."""
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    payload = json.loads(seed_path(path).read_text(encoding="utf-8"))
     nodes = [
         ChemicalNode(
             code=str(row["code"]),
