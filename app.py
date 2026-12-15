@@ -6164,7 +6164,7 @@ def _import_prices(document, file_name: str, data: bytes, document_reader, price
 
         for issuer, issuer_rows in sorted(by_issuer.items()):
 
-            answers.append((issuer, MarketDataEngineClient().send_import({
+            answers.append((issuer, MarketDataEngineClient(MARKET_DATA_ENGINE_URL).send_import({
 
                 "file_name": file_name,
 
