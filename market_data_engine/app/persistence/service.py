@@ -137,7 +137,7 @@ class PersistentMarketDataService:
         self.registry = registry or SourceRegistry.default()
         self.runner = IngestionRunner(self.registry, raw_root)
 
-    def collect(self, connector, *, mark_schedule: bool = True) -> IngestionRunResult:
+    def collect(self, connector, *, mark_schedule: bool = True, raw_store=None) -> IngestionRunResult:
         """Run a connector and store what it produced.
 
         `mark_schedule=False` is for a backfill. `last_successful_collection` is what the scheduler
@@ -157,7 +157,8 @@ class PersistentMarketDataService:
         self._price_years = {}
         self._identity_rows = {}
         self._years_swept = set()
-        result = self.runner.run(connector)
+        runner = self.runner if raw_store is None else IngestionRunner(self.registry, raw_store=raw_store)
+        result = runner.run(connector)
         finished_at = _now()
 
         with self.session_factory() as session:

@@ -200,6 +200,25 @@ class MarketDataEngineClient:
             errors[error_key or path] = str(exc)
             return default
 
+    def keep_original(self, file_name: str, content: bytes) -> dict:
+        import base64
+        response = self.session.post(f"{self.base_url}/documents", json={"file_name": file_name,
+            "content_base64": base64.b64encode(content).decode("ascii")}, timeout=self.data_timeout)
+        response.raise_for_status()
+        return response.json()
+
+    def original_documents(self) -> list[dict]:
+        return self._get("/documents", timeout=self.data_timeout)
+
+    def original_document(self, digest: str) -> bytes:
+        import hashlib
+        response = self.session.get(f"{self.base_url}/documents/{digest}", timeout=self.data_timeout)
+        response.raise_for_status()
+        content = response.content
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise ValueError("The downloaded original failed its integrity check.")
+        return content
+
     def send_import(self, payload: dict[str, Any], *, timeout: float = 120.0) -> dict[str, Any]:
         """Hand the engine a document and the rows a person confirmed off it.
 

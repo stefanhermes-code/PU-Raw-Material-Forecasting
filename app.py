@@ -5895,6 +5895,34 @@ def _event_of(arrival, document=None) -> str:
     return "Strait of Hormuz disruption" if "hormuz" in arrival.name.lower() else ""
 
 
+def _saved_original_documents() -> None:
+    """Admin-only retrieval of originals retained independently of app restarts."""
+    with st.expander("Saved original documents"):
+        st.caption("Original files are held in the database and survive app reboots and rebuilds. "
+                   "The latest 100 originals are shown here.")
+        if st.button("Load saved originals", key="load_originals"):
+            st.session_state["show_saved_originals"] = True
+        if not st.session_state.get("show_saved_originals"):
+            return
+        try:
+            client = MarketDataEngineClient(MARKET_DATA_ENGINE_URL)
+            originals = client.original_documents()
+            if not originals:
+                st.info("No original documents have been saved yet.")
+                return
+            by_hash = {item["content_hash"]: item for item in originals}
+            chosen = st.selectbox("Saved original", list(by_hash),
+                format_func=lambda key: by_hash[key]["file_name"] + " · " + by_hash[key]["created_at"][:10],
+                key="saved_original_hash")
+            item = by_hash[chosen]
+            content = client.original_document(chosen)
+            st.caption(f"{item['byte_size']:,} bytes · SHA-256 {chosen}")
+            st.download_button("Download original document", content, file_name=item["file_name"],
+                               mime=item["content_type"], key="download_saved_original")
+        except Exception:
+            st.error("The saved originals could not be retrieved. Please retry when the engine is available.")
+
+
 def render_document_import() -> None:
     """Drop in a document. It is read for you. You check the rows and store the ones that are right.
 
@@ -5917,12 +5945,13 @@ def render_document_import() -> None:
     st.caption("Any file: a spreadsheet, a PDF, a Word letter, a deck, a web page, an email or a "
                "photograph. The file is kept whole whether or not anything can be read out of it.")
 
+    _saved_original_documents()
     _show_the_last_outcome()
     _show_the_last_batch()
     waiting = _pick_from_the_watched_folders()
     uploaded = st.file_uploader(
         "Or drop a document in", type=None, key="import_document",
-        help="Nothing is stored until you confirm the rows below.")
+        help="The original file is saved immediately. Prices are stored only after you confirm the rows below.")
     if uploaded is not None:                      # a dropped file replaces a chosen one
         st.session_state.pop(_PICKED, None)
         file_name, data = uploaded.name, uploaded.getvalue()
@@ -5936,6 +5965,16 @@ def render_document_import() -> None:
                                                    key="import_let_go"):
         st.session_state.pop(_PICKED, None)
         st.rerun()
+    import hashlib
+    original_hash = hashlib.sha256(data).hexdigest()
+    if st.session_state.get("retained_original_hash") != original_hash:
+        try:
+            MarketDataEngineClient(MARKET_DATA_ENGINE_URL).keep_original(file_name, data)
+        except Exception:
+            st.error("The original document could not be saved permanently. Please retry when the engine is available.")
+            return
+        st.session_state["retained_original_hash"] = original_hash
+    st.caption("Original document saved permanently. Prices still require confirmation below.")
     document = document_intake.read(file_name, data)
     st.write(f"**{file_name}** - {document_intake.describe(document)}")
     for note in document.notes:

@@ -228,7 +228,9 @@ def store(service, batch: ConfirmedBatch):
     """
     check(batch)
     service.registry.add(definition_for(batch.publisher, rights_class=batch.rights_class))
-    return service.collect(ConfirmedDocumentConnector(batch), mark_schedule=False)
+    from app.importing.originals import OriginalDocumentRawStore
+    return service.collect(ConfirmedDocumentConnector(batch), mark_schedule=False,
+                           raw_store=OriginalDocumentRawStore(service.session_factory, batch.file_name))
 
 
 def imported_definitions(rows: Iterable[Any]) -> list[SourceDefinition]:

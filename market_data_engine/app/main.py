@@ -1528,6 +1528,39 @@ def create_app(database_url: str | None = None, raw_root=None) -> FastAPI:
         finishes, so the morning's readings are on the page in whatever currency is selected."""
         return {"currencies": list(CURRENCIES), **_convert_readings_now()}
 
+    # This engine is bound to loopback. The signed-in admin page is its document UI;
+    # originals are never placed in a public bucket or exposed by the public database API.
+    @application.post("/documents")
+    def keep_original(payload: dict = Body(...)):
+        import base64
+        from app.importing.originals import OriginalDocuments
+        try:
+            content = base64.b64decode(str(payload.get("content_base64") or ""), validate=True)
+            return OriginalDocuments(session_factory).keep(str(payload.get("file_name") or "document"), content)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @application.get("/documents")
+    def list_originals():
+        from app.importing.originals import OriginalDocuments
+        return OriginalDocuments(session_factory).listed()
+
+    @application.get("/documents/{digest}")
+    def read_original(digest: str):
+        from urllib.parse import quote
+        from fastapi.responses import Response
+        from app.importing.originals import OriginalDocuments, OriginalDamaged
+        try:
+            saved = OriginalDocuments(session_factory).read(digest)
+        except OriginalDamaged as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if saved is None:
+            raise HTTPException(status_code=404, detail="That original is not in the saved archive.")
+        info, content = saved
+        return Response(content, media_type=info["content_type"], headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(info["file_name"], safe=""),
+            "X-Content-SHA256": info["content_hash"], "Cache-Control": "no-store"})
+
     @application.post("/import")
     def import_document(payload: dict = Body(...)):
         """Store a document and the rows a person confirmed off it.
@@ -1567,6 +1600,9 @@ def create_app(database_url: str | None = None, raw_root=None) -> FastAPI:
             result = application.state.market_data_service_import(batch)
         except ConfirmationMissing as exc:
             raise HTTPException(status_code=422, detail=str(exc))
+        if result.state.value != "SUCCESS":
+            raise HTTPException(status_code=503, detail=
+                "The document and its confirmed prices could not be stored. Please retry when the engine is available.")
         return {"source_id": batch.source_id, "file_name": batch.file_name,
                 "state": result.state.value, "stored": len(result.records),
                 "error": result.error}
