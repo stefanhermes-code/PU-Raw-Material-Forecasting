@@ -1,4 +1,4 @@
-# What the HOSTED deployment installs. The customer-facing half of the application and nothing else.
+# What the HOSTED deployment installs: customer pages and Platform Admin document intake.
 #
 # requirements.txt is for Stefan's machine, which does everything: collects prices, reads documents,
 # fits and scores the forecasting methods, writes the publication. That list installs torch,
@@ -15,8 +15,10 @@
 #     the engine serves from the store. Every foundation adapter imports its runtime the first time
 #     it is asked to forecast, never at module level, so where the package is absent the method
 #     answers UNAVAILABLE and the page falls back, exactly as it does on a machine without them;
-#   - no openai, pdfplumber, python-pptx, odfpy or pytesseract, because reading a document somebody
-#     sent is Stefan's work, done on Stefan's machine.
+#   - pdfplumber, python-pptx, odfpy and pytesseract remain optional file-format readers.
+#   - openai is included for Platform Admin price-report intake (CR-PM-DELIVERY-001,
+#     15 December 2026). The reader also requires OPENAI_API_KEY in the host's Secrets.
+#     Pin the SDK version exercised by the existing Forecasting reader environment.
 #
 # Verified 22 November 2026: nothing in app.py, src/ or market_data_engine/app/ imports any of
 # those at module level. Keep it that way, or this file stops being safe to shorten.
@@ -45,6 +47,7 @@ fastapi==0.141.1
 fpdf2==2.8.9
 httpx==0.28.1
 numpy==2.5.2
+openai==3.26.0
 openpyxl==3.1.5
 pandas==3.0.5
 pillow==12.3.0
