@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import date
 from typing import Any, Iterable
 
 from raw_material_forecasting.price_import import (OBSERVATION_TYPES, ProposedRow, REQUIRED,
@@ -83,6 +84,8 @@ Rules, in order of importance:
    cell reading "East China / end Nov" gives the region AND the period: the observation_date for
    that row is end November. Read it from whichever cell holds it, and put it in
    "observation_date" rather than leaving that null.
+   The date column's own header can supply the year, e.g. "Observation 2026". Read each row's
+   date separately; do not replace abbreviated dates in that column with the report's issue date.
 7. A date saying when somebody looked is not when the price held. "Retrieved on", "accessed",
    "as of", "downloaded" and a report's own issue date describe the reading, not the market.
    Never answer with one in "observation_date". If the row names no period at all, use null and
@@ -221,6 +224,80 @@ def _flatten(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+def _numeric_day_parts(text: str) -> tuple[int, int, int | None] | None:
+    match = re.fullmatch(r"(\d{1,2})([-/.])(\d{1,2})(?:\2((?:19|20)\d{2}))?", text)
+    if not match:
+        return None
+    return int(match[1]), int(match[3]), int(match[4]) if match[4] else None
+
+
+def _ordered_day(first: int, second: int, year: int | None, order: str | None) -> str | None:
+    if not year or not order:
+        return None
+    month, day = (first, second) if order == "MD" else (second, first)
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def _quoted_observation_day(document, quote: str, *, year: int | None) -> tuple[str | None, bool]:
+    """The observation-date cell belonging to the quoted row, when it is unambiguous.
+
+    A column of 12-11, 12-14 and 12-15 establishes month-day order, with its header supplying
+    the year. A lone 12-11 does not. A quote shared by differently dated rows does not identify
+    a date either. The boolean distinguishes those cases from a quote with no date column.
+    """
+    quoted = _flatten(quote)
+    candidates: list[str | None] = []
+    for sheet in getattr(document, "tables", []) or []:
+        for column, header in enumerate(sheet.columns):
+            heading = _flatten(header)
+            label = _flatten(re.sub(r"\b(?:20\d{2}|yyyy|mm|dd)\b|[-/_.():]", " ",
+                                    heading, flags=re.I)).lower()
+            if label not in {"observation", "observation date", "observation period", "obs",
+                             "obs date", "date", "period", "month", "datum"}:
+                continue
+            header_year = re.search(r"\b(20\d{2})\b", heading)
+            column_year = int(header_year.group(1)) if header_year else year
+            orders = set()
+            for cells in sheet.rows:
+                if column >= len(cells):
+                    continue
+                numeric = _numeric_day_parts(str(cells[column]).strip())
+                if numeric:
+                    first, second, own_year = numeric
+                    possible = {order for order in ("MD", "DM")
+                                if _ordered_day(first, second, own_year or column_year, order)}
+                    if len(possible) == 1:
+                        orders.update(possible)
+            if re.search(r"MM[-/.]DD", heading, re.I):
+                order = "MD"
+            elif re.search(r"DD[-/.]MM", heading, re.I):
+                order = "DM"
+            else:
+                order = next(iter(orders)) if len(orders) == 1 else None
+            for cells in sheet.rows:
+                written_row = _flatten(" | ".join(cells))
+                if not quoted or not (quoted in written_row or written_row in quoted):
+                    continue
+                if column >= len(cells) or not str(cells[column]).strip():
+                    candidates.append(None)
+                    continue
+                written_day = str(cells[column]).strip()
+                numeric = _numeric_day_parts(written_day)
+                if numeric:
+                    first, second, own_year = numeric
+                    parsed = _ordered_day(first, second, own_year or column_year, order)
+                else:
+                    parsed = parse_day(written_day, year=column_year)
+                candidates.append(parsed)
+    if not candidates:
+        return None, False
+    unique = set(candidates)
+    return (next(iter(unique)) if len(unique) == 1 else None), True
+
+
 def stated_day(document) -> str:
     """The day the document says it was written, or "" when it says nothing.
 
@@ -283,7 +360,14 @@ def rows_from_answer(answer: str, document) -> list[ProposedRow]:
         row = _normalise(raw, haystack, year=document_year)
         if row is None:
             continue
-        if not row.values.get("observation_date") and document_day:
+        quoted_day, has_quoted_date = _quoted_observation_day(
+            document, row.values["quote"], year=document_year)
+        if has_quoted_date:
+            row.values.pop("observation_date", None)
+            if quoted_day:
+                row.values["observation_date"] = quoted_day
+            row.missing = tuple(name for name in REQUIRED if not row.values.get(name))
+        elif not row.values.get("observation_date") and document_day:
             row.values["observation_date"] = document_day
             row.missing = tuple(name for name in row.missing if name != "observation_date")
         row.source_row = index
