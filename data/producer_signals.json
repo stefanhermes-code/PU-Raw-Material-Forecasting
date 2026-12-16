@@ -1,5 +1,34 @@
 [
   {
+    "signal_id": "step6-844570c6-2429-4abd-a4c2-152d262653d5",
+    "source_id": "longzhong_tdi",
+    "producer": "Lianhong Duoyuan Chun",
+    "actor": "Lianhong Duoyuan Chun",
+    "producer_named": true,
+    "chemical": "POLYOL",
+    "chemical_relationship": "CO_INPUT",
+    "chemical_relevance": "Bought with TDI in flexible foam",
+    "geography": "China",
+    "category": "SHUTDOWN",
+    "what_changed": "Lianhong Duoyuan Chun shut down its polyether polyol plant",
+    "source_headline": "[聚醚]：联泓多元醇装置停车检修",
+    "announced_at": "2026-12-14",
+    "effective_from": null,
+    "effective_to": null,
+    "status": "ANNOUNCED",
+    "market_relevance": "Bought with TDI in flexible foam.",
+    "verification_status": "VERIFIED",
+    "source_url": "https://www.mysteel.com/oilchem/a/26121416/D78B5F5DDDBA8BCC.html",
+    "source_date": "2026-12-14",
+    "evidence_tier": "NAMED_SINGLE_SOURCE",
+    "confidence": "SINGLE_SOURCE",
+    "corroborating_publishers": [
+      "MYSTEEL_LONGZHONG"
+    ],
+    "price_check": "NOT_APPLICABLE",
+    "evidence_note": "Reported by Longzhong, one source so far."
+  },
+  {
     "signal_id": "step6-23217805-73bf-4ff1-8ff2-29e87792940a",
     "source_id": "longzhong_tdi",
     "producer": "Hualu Hengsheng",

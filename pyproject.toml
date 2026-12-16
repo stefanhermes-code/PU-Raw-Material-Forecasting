@@ -1,6 +1,6 @@
 [project]
 name = "raw-material-forecasting"
-version = "2.33"
+version = "2.38"
 description = "HTC Global polyurethane raw-material forecasting MVP"
 requires-python = ">=3.12"
 dependencies = [

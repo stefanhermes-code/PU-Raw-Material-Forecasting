@@ -5895,6 +5895,27 @@ def _event_of(arrival, document=None) -> str:
     return "Strait of Hormuz disruption" if "hormuz" in arrival.name.lower() else ""
 
 
+def _saved_original_label(item: dict) -> str:
+    """What the Saved original selector shows for one file: its name and the day it was saved."""
+    return item["file_name"] + " · " + item["created_at"][:10]
+
+
+def _saved_original_choices(originals: list[dict]) -> tuple[dict, list[str], str]:
+    """The Saved original selector's files by hash, its options in order, and the one it opens on.
+
+    The engine hands the originals over newest first and the selector showed them that way, so a
+    file was found by remembering when it was saved (15 December 2026, and the suite said so the
+    same night). Every dropdown reads A to Z by the name on the screen, and this one does now.
+
+    The option is the content hash, never the label: two files can share a name and a day, and the
+    hash is what the download asks the engine for. Sorting moves labels and leaves that untouched.
+    It still OPENS on the newest file, which is the one just saved and the one usually wanted.
+    """
+    by_hash = {item["content_hash"]: item for item in originals}
+    ordered = _alphabetical(by_hash, lambda key: _saved_original_label(by_hash[key]))
+    return by_hash, ordered, originals[0]["content_hash"]
+
+
 def _saved_original_documents() -> None:
     """Admin-only retrieval of originals retained independently of app restarts."""
     with st.expander("Saved original documents"):
@@ -5910,9 +5931,10 @@ def _saved_original_documents() -> None:
             if not originals:
                 st.info("No original documents have been saved yet.")
                 return
-            by_hash = {item["content_hash"]: item for item in originals}
-            chosen = st.selectbox("Saved original", list(by_hash),
-                format_func=lambda key: by_hash[key]["file_name"] + " · " + by_hash[key]["created_at"][:10],
+            by_hash, hashes, newest = _saved_original_choices(originals)
+            _keep_choice("saved_original_hash", hashes, newest)
+            chosen = st.selectbox("Saved original", hashes,
+                format_func=lambda key: _saved_original_label(by_hash[key]),
                 key="saved_original_hash")
             item = by_hash[chosen]
             content = client.original_document(chosen)
