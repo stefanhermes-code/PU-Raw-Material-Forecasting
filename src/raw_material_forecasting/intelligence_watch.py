@@ -44,6 +44,7 @@ class Watched:
     # defaulted: the unattended round stores prices only from a folder that answers this, and the
     # engine refuses an import that does not carry one.
     rights_class: str = ""
+    literal_files: tuple[Path, ...] = ()
 
 
 @dataclass
@@ -165,6 +166,29 @@ def unread(watched: Sequence[Watched], *, data_dir, held: Sequence[str] = ()) ->
     return sorted(out, key=lambda a: (a.written, a.name), reverse=True)
 
 
+def originals(watched: Sequence[Watched]) -> list[Arrival]:
+    """Every physical original, before report-format preference or processing deduplication."""
+    seen = set()
+    result = []
+    for folder in watched:
+        if folder.missing:
+            continue
+        for file in files_of(folder):
+            key = str(file.resolve())
+            if key not in seen and file.is_file() and not file.name.startswith("~$"):
+                seen.add(key)
+                result.append(Arrival(file=file, folder=folder.name, kind=folder.kind, written=day_of(file)))
+    return result
+
+
+def files_of(folder):
+    if folder.literal_files:
+        yield from folder.literal_files
+    else:
+        for pattern in folder.patterns or ("*",):
+            yield from folder.path.glob(pattern)
+
+
 def arrivals(watched: Sequence[Watched], *, held: Sequence[str]) -> list[Arrival]:
     """Everything in the watched folders that is not already held, newest first.
 
@@ -176,18 +200,17 @@ def arrivals(watched: Sequence[Watched], *, held: Sequence[str]) -> list[Arrival
     for folder in watched:
         if folder.missing:
             continue
-        for pattern in folder.patterns or ("*",):
-            for file in folder.path.glob(pattern):
-                if not file.is_file() or file.name.startswith("~$"):
-                    continue
-                stem = _stem(file.name)
-                if stem in already:
-                    continue
-                seen = found.get(stem)
-                if seen is not None and _rank(file) >= _rank(seen.file):
-                    continue
-                found[stem] = Arrival(
-                    file=file, folder=folder.name, kind=folder.kind, written=day_of(file))
+        for file in files_of(folder):
+            if not file.is_file() or file.name.startswith("~$"):
+                continue
+            stem = _stem(file.name)
+            if stem in already:
+                continue
+            seen = found.get(stem)
+            if seen is not None and _rank(file) >= _rank(seen.file):
+                continue
+            found[stem] = Arrival(
+                file=file, folder=folder.name, kind=folder.kind, written=day_of(file))
     return sorted(found.values(), key=lambda row: (row.written, row.name), reverse=True)
 
 

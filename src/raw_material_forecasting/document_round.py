@@ -34,6 +34,7 @@ because the alternative is this module inventing an answer to a question he rese
 from __future__ import annotations
 
 import base64
+import hashlib
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -55,6 +56,9 @@ HORMUZ_MENTIONS = 2
 class Outcome:
     """What one round did, in the words a run log should carry."""
 
+    originals: int = 0
+    original_documents: list[dict] = field(default_factory=list)
+    empty_price_reports: list[str] = field(default_factory=list)
     read: int = 0
     unreadable: list[tuple[str, str]] = field(default_factory=list)
     developments: int = 0
@@ -78,6 +82,7 @@ class Outcome:
     def lines(self) -> list[str]:
         out = [f"{self.read} documents read: {self.developments} developments, "
                f"{self.conditions} chain readings, {self.prices} prices, {self.events} events."]
+        out.append(f"  {self.originals} original documents retained permanently.")
         if self.structural:
             out.append(f"  {self.structural}")
         for name, where in self.missing:
@@ -179,6 +184,7 @@ def _why_incomplete(incomplete: list[Any], proposed: int) -> str:
 def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
         send_events: Callable[[str, list[dict]], dict] | None = None,
         send_prices: Callable[[dict], dict] | None = None,
+        send_original: Callable[[str, bytes], dict] | None = None,
         document_reader=None, price_import=None, today: date | None = None) -> Outcome:
     """One pass over the watched folders. Everything new is read and stored.
 
@@ -191,13 +197,44 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
     outcome.missing = [(folder.name, str(folder.path)) for folder in folders
                        if getattr(folder, "missing", False)]
     held = watch.held_documents(recorded.load(data_dir), supply_conditions.load(data_dir))
-    arrivals = watch.unread(folders, data_dir=data_dir, held=held)
+    # Archive before even checking which reports were read previously. This also preserves
+    # unreadable and zero-price originals and backfills available, already-processed files.
+    failed_archives = set()
+    if send_original is not None:
+        seen = set()
+        for arrival in watch.originals(folders):
+            try:
+                content = arrival.file.read_bytes()
+                digest = hashlib.sha256(content).hexdigest()
+                if digest in seen:
+                    continue
+                saved = send_original(arrival.name, content)
+                if saved.get("content_hash") != digest or saved.get("byte_size") != len(content):
+                    raise ValueError("the permanent archive receipt does not match the original")
+                outcome.original_documents.append(saved)
+                outcome.originals += 1
+                seen.add(digest)
+            except Exception as problem:
+                failed_archives.add(str(arrival.file))
+                outcome.unreadable.append((arrival.name, "original not archived: " + str(problem)))
+    # A locally saved development/condition is not proof of successful engine delivery.
+    # In archive-first production runs, only completed identities may suppress a retry.
+    arrivals = watch.unread(folders, data_dir=data_dir, held=() if send_original is not None else held)
+    arrivals = [arrival for arrival in arrivals if str(arrival.file) not in failed_archives]
+    completed_arrivals = []
+    def read_developments(document, arrival, kind, today):
+        try:
+            return _developments(document, arrival, kind, today)
+        except Exception as problem:
+            outcome.held_back.append((arrival.name, "development reader failed: " + str(problem)))
+            return []
     rights_of = {folder.name: str(getattr(folder, "rights_class", "") or "") for folder in folders}
 
     new_developments: list[Any] = []
     new_conditions: list[Any] = []
 
     for arrival in sorted(arrivals, key=lambda a: str(a.written)):
+        held_before = len(outcome.held_back)
         try:
             document = document_intake.read(arrival.name, arrival.file.read_bytes())
         except Exception as problem:
@@ -209,7 +246,7 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
         if kind in ("briefing", "monitor", "newsletter"):
             # A newsletter has no template to read by, so it goes to the reader that takes
             # developments out of prose - the same one a pricing report's commentary goes to.
-            new_developments += _developments(
+            new_developments += read_developments(
                 document, arrival, "monitor" if kind == "newsletter" else kind, today)
 
         if kind == "condition":
@@ -226,7 +263,7 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
             # report since 30 October states a grade, so the grade on the page moved each week and
             # the signals under it stopped: the Logistics line was still quoting the sinkings of
             # 13 October on 25 November, with three later reports unread for what they said.
-            signals = _developments(document, arrival, "monitor", today)
+            signals = read_developments(document, arrival, "monitor", today)
             new_developments += signals
             if not found.state:
                 outcome.ungraded.append((arrival.name, len(signals)))
@@ -244,8 +281,13 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
                     outcome.prices += sent
                     for refusal in refused:
                         outcome.held_back.append((arrival.name, refusal))
-                if why:
+                if why == "the price reader found no price in it":
+                    outcome.empty_price_reports.append(arrival.name)
+                elif why:
                     outcome.held_back.append((arrival.name, why))
+
+        if len(outcome.held_back) == held_before:
+            completed_arrivals.append(arrival)
 
     if new_developments:
         added, _total = recorded.append(new_developments, data_dir)
@@ -262,6 +304,16 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
         added, _total = supply_conditions.append(new_conditions, data_dir)
         outcome.conditions = added
 
+    if send_events is not None:
+        try:
+            outcome.events += _send(send_events, bridge.BRIEFING,
+                                    _development_events(new_developments))
+            outcome.events += _send(send_events, bridge.CONDITION,
+                                    bridge.conditions_to_events(new_conditions))
+        except Exception as problem:
+            outcome.held_back.append(("report developments", "event delivery failed: " + str(problem)))
+            completed_arrivals = []
+
     # What was read is remembered by content, so the waiting list does not offer it again whatever
     # the file is called next time.
     #
@@ -270,22 +322,17 @@ def run(*, data_dir: Path, folders: Sequence[Any] | None = None,
     # rows and a page of coverage notes - and such a document was never marked read. It would be
     # offered again the next night, and the night after that, storing the same prices each time.
     # Nothing showed it because no round had ever stored a price.
-    if new_developments or new_conditions or outcome.prices:
+    if new_developments or new_conditions or outcome.prices or (send_original is not None and completed_arrivals):
         from raw_material_forecasting import document_identity as _identity
 
         store = _identity.load(data_dir)
-        for arrival in arrivals:
+        for arrival in completed_arrivals:
             got = _identity.identity_of(
                 arrival.file, store, read_day=supply_conditions.day_of_document,
                 open_document=document_intake.read)
             _identity.record(got, arrival.folder, store)
         _identity.save(store, data_dir)
 
-    if send_events is not None:
-        outcome.events += _send(send_events, bridge.BRIEFING,
-                                _development_events(new_developments))
-        outcome.events += _send(send_events, bridge.CONDITION,
-                                bridge.conditions_to_events(new_conditions))
     return outcome
 
 
@@ -321,10 +368,7 @@ def _developments(document, arrival, kind: str, today: date | None = None) -> li
                 reported=briefing.covers_to or briefing.prepared,
                 attribution=", ".join(named)))
         return rows
-    try:
-        found = monitor_reader.read_developments(document)
-    except Exception:
-        return []
+    found = monitor_reader.read_developments(document)
     # The day the report was written, for an item that names no day of its own. Never today's
     # date: a development read out of last week's report happened last week, and `available_from`
     # is what a forecast's cutoff is applied to.
@@ -378,10 +422,10 @@ def _development_events(rows: Sequence[Any]) -> list[dict[str, Any]]:
 def _send(send_events, family: str, events: list[dict]) -> int:
     if not events:
         return 0
-    try:
-        return int((send_events(family, events) or {}).get("stored") or 0)
-    except Exception:
-        return 0
+    answer = send_events(family, events) or {}
+    if answer.get("refused"):
+        raise RuntimeError(f"{len(answer['refused'])} event(s) were refused by the engine")
+    return int(answer.get("stored") or 0)
 
 
 def _send_prices_by_issuer(send_prices, arrival, rows: list[dict],
@@ -406,6 +450,9 @@ def _send_prices_by_issuer(send_prices, arrival, rows: list[dict],
                                   "publisher": issuer, "rights_class": rights, "rows": these})
         except Exception as problem:
             refused.append(f"the {len(these)} price(s) from {issuer} were refused: {problem}")
+            continue
+        if (answer or {}).get("state") not in (None, "SUCCESS"):
+            refused.append(f"the prices from {issuer} were not stored: {answer['state']}")
             continue
         stored += int((answer or {}).get("stored") or 0)
         if (answer or {}).get("error"):
