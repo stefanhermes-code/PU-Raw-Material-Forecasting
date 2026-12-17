@@ -8560,7 +8560,7 @@ def main() -> None:
     # The keys the application needs, from a file beside the store rather than from the project
     # folder, which is synced to OneDrive. Names only ever reach the log; values never leave here.
     secrets_file.load()
-    st.set_page_config(page_title="PU Raw Material Forecasting", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
+    st.set_page_config(page_title="PU Raw Material Forecasting", page_icon=str(_REPO_ROOT / "assets" / "favicon.png"), layout="wide", initial_sidebar_state="collapsed")
     apply_dashboard_css()
     _require_a_store_worth_signing_in_to()
 
