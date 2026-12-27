@@ -36,7 +36,7 @@ class ProcurementResourcePriceConnector:
 
     Both shapes are read. The header is asked for its months first; where it names them, every
     price in a row is dated by the column it sits under. Only the countries in ``countries`` are
-    kept, mapped to the market they belong to (Germany -> Europe, with Germany kept as the
+    kept, mapped to their configured market (Germany stays Germany, with Germany kept as the
     destination). Verified against both live pages on 9 December 2026: Germany CIF TDI at
     USD 1,945.23/MT for November and 2,449.22 for October, Germany CIF polyether polyol at
     3,294.67 and 3,289.74.

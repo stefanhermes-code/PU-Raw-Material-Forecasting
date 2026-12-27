@@ -140,9 +140,9 @@ def connector_for(source_id: str):
     if source_id == "procurementresource_polyether":
         return ProcurementResourcePriceConnector(
             source_id, "https://www.procurementresource.com/resource-center/polyether-polyol-price-trends",
-            # Germany is the European market; the USA row is North America (Stefan, 23 September
-            # 2026). The page prints both, and both carry their own month.
-            product="Polyether Polyol", countries={"Germany": "Europe", "USA": "North America"})
+            # Germany is its own market (Stefan, 27 December 2026). The USA row remains
+            # North America. Each country row retains its own month.
+            product="Polyether Polyol", countries={"Germany": "Germany", "USA": "North America"})
     if source_id == "echemi_pmdi":
         return EchemiProductConnector(
             source_id=source_id, source_url="https://www.echemi.com/productsInformation/pd20170601172413283-polymericmdi.html",

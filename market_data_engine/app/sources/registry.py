@@ -623,7 +623,7 @@ class SourceRegistry:
                     expected_publish_frequency="MONTHLY",
                     acquisition_methods=("HTML", "RENDERED_BROWSER"),
                     reliability_level=3,
-                    notes="Free monthly polyether polyol table by country with Incoterm. Germany CIF is collected as the European market and USA CIF as North America. Verified 2026-09-23 (July and June 2026 rows for both).",
+                    notes="Free monthly polyether polyol table by country with Incoterm. Germany CIF belongs to Germany, separately from Europe (Stefan, 2026-12-27). USA CIF remains North America. Verified 2026-09-23 (July and June 2026 rows for both).",
                     collector_status="STRUCTURED_COLLECTOR",
                 ),
                 SourceDefinition(
