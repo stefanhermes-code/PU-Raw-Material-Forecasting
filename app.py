@@ -2525,16 +2525,22 @@ def _carry_market_choice(to_page: str, from_page: str) -> None:
             st.session_state[f"{to_page}_{dimension}"] = carried
 
 
-def _keep_choice(key: str, options, preferred) -> None:
+def _keep_choice(key: str, options, preferred, *, refresh_label: bool = False) -> None:
     """Point a selector at a value it offers, and tell the browser.
 
     Removing a stale value from the session left the choice to `index`, which the server used and
     the browser never heard about: the card priced CIF polyether in Europe while the box above it
     still read EXW, left over from China. Writing the value into the session is what sends it to
     the browser, so the box and the card show the same market.
+
+    A valid basis can acquire a different destination label when the region changes. Writing
+    that value again refreshes the selected label without changing the price basis.
     """
-    if st.session_state.get(key) not in options:
+    value = st.session_state.get(key)
+    if value not in options:
         st.session_state[key] = preferred if preferred in options else options[0]
+    elif refresh_label:
+        st.session_state[key] = value
 
 
 def render_current_market(runtime_access: RuntimeAccess | None = None) -> None:
@@ -2759,7 +2765,7 @@ def _render_market_page(runtime_access: RuntimeAccess | None = None, *,
                                geography=geography)
             or incoterm_options[0])
         incoterm_options = _alphabetical(incoterm_options, _basis_namer(chemical, geography))
-        _keep_choice("current_market_incoterm", incoterm_options, preferred_basis)
+        _keep_choice("current_market_incoterm", incoterm_options, preferred_basis, refresh_label=True)
         incoterm = st.selectbox(
             INCOTERM_LABEL,
             incoterm_options,
@@ -3617,7 +3623,7 @@ def render_market_forecast(runtime_access: RuntimeAccess | None = None) -> None:
                        or incoterm_options[0])
     with s3:
         incoterm_options = _alphabetical(incoterm_options, _basis_namer(chemical, origin))
-        _keep_choice("forecast_incoterm", incoterm_options, preferred_basis)
+        _keep_choice("forecast_incoterm", incoterm_options, preferred_basis, refresh_label=True)
         incoterm = st.selectbox(INCOTERM_LABEL, incoterm_options, key="forecast_incoterm",
                                 format_func=_basis_namer(chemical, origin))
     with s4:
